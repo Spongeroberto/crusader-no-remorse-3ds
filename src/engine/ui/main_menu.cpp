@@ -452,6 +452,7 @@ void MainMenu::activate(int i) {
 
 namespace crusader {
 
+// @orig none: port's self-update and options screens
 void MainMenu::update(std::uint32_t ticks) {
     if (update_) {  // port addition: follows the install
         update_->update();

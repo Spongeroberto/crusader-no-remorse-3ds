@@ -107,6 +107,28 @@ private:
     Keyboard& keyboard_;
 };
 
+// The game process (type 0x245, made at 1038:00BB): a 30 Hz timed process,
+// at every level. Its tick (message 2) counts a pass and asks the next
+// drawing of the view for an animation pass of the scenery, unless the game
+// is paused (Game::count_game_pass).
+class GameClock : public TimedProcess {
+public:
+    static constexpr std::uint16_t kType = 0x245;
+    static constexpr std::uint32_t kRate = 30;
+
+    explicit GameClock(std::function<void()> on_tick) : on_tick_(std::move(on_tick)) {
+        set_type(kType);
+        set_rate(kRate);
+        set_runs_at_any_level(true);
+    }
+
+protected:
+    void tick() override { on_tick_(); }
+
+private:
+    std::function<void()> on_tick_;
+};
+
 // MOUSECTL.C: the mouse handler is also a 60 Hz timed process, at every
 // level, that sends the held-back clicks (mouse_queue.hpp).
 class MouseDaemon : public TimedProcess {
@@ -277,6 +299,16 @@ Game::Game(const std::filesystem::path& data, const std::filesystem::path& saves
     set_text_language(info.text_language());
     // The language whose data files were read (port addition).
     set_loaded_data_language(files_.language().empty() ? std::string() : config_.language);
+    // Port addition (GitHub issue #25): No Regret's moves, when its data is
+    // found (CRUSADER.CFG "noregret", then the noregret folders).
+    if (auto regret = find_no_regret(config_.no_regret_path)) {
+        const std::string source = regret->source.string();
+        if (no_regret_moves_.install(std::move(*regret), shapes_, anims_, weapon_overlay_)) {
+            std::fprintf(stderr, "No Regret moves: %zu frames from %s\n", no_regret_moves_.added_frames(),
+                         source.c_str());
+        }
+    }
+    set_no_regret_detected(no_regret_moves_.installed());
     set_config(config_);
     reset_world();
     no_limit_dir_ = data.parent_path() / "mods";
@@ -448,6 +480,7 @@ void Game::reset_world() {
         std::move(mouse_view));
     mouse_queue_.clear();
     kernel_->spawn<MouseDaemon>(mouse_queue_);
+    kernel_->spawn<GameClock>([this] { count_game_pass(); });
     kernel_->spawn<DumbTimer>(*world_, anims_);
     WorldHooks hooks = world_->hooks();
     hooks.map_loading = [this](int map) { prepare_shapes(map); };
@@ -699,16 +732,41 @@ void Game::load_save_file(const std::filesystem::path& path) {
     //   good after a load
     //   (issue #33). The loop starts again towards the waypoint in QHi's low
     //   nibble, the one the platform was heading for.
+    // - A moving laser (BLASERNS, BLASEREW: BLASER fn 0x20 moves the lasers
+    //   of a group, QLo, and sets the bit on each; BLASER1: its own fn 0x20)
+    //   is started by its enterFastArea only while the bit is clear; its
+    //   leaveFastArea clears it. Saved moving, the lasers stood still after a
+    //   load (issue #41); walking far away and back started them again. The
+    //   bit is cleared: the fast area rebuilt below starts them, as that walk.
+    // - A wall gun (LAZERNS, LAZEREW) fires in its event 0x20, a loop that
+    //   sets the bit and returns at once if it is already set; equip (a
+    //   TRIGGER) starts it, equip 0 or leaveFastArea stop it and clear the
+    //   bit. Saved firing, it never fired again (issue #41): the trigger
+    //   that started it had been passed. The bit is cleared and the loop
+    //   started again in the rebuilt fast area. (Started by equip with an
+    //   argument above 1, the original stops it after 30 ticks; that stop
+    //   is a process too, lost: it fires until it leaves the fast area.)
+    //   Only the guns of frames 0..3: a damaged one (frame 4 and above,
+    //   which equip ignores) keeps the bit with no loop in the original
+    //   saves (SAVEGAME.13: 3573 and 8014, frame 6, no process of theirs
+    //   among entries 100+), and the loop would make it fire again.
     // Not here: FFFLOOR / FFFLOOR2 (bit 0x1000 is the floor's lasting
-    // state) and ELEVAT (a ride also holds the items on the platform).
+    // state), ELEVAT (a ride also holds the items on the platform) and the
+    // cameras (CAMERANS, CAMERAEW, CAMERACO: the bit marks an alarm given;
+    // their enterFastArea starts their loop whatever the bit, and the loop
+    // clears it once the player is out of their sight).
     const UsecodeFile& usecode = machine_->usecode();
     std::vector<std::pair<ObjId, std::uint16_t>> restarts;
     std::vector<ObjId> hovers;
+    std::vector<ObjId> wall_guns;
     world_->for_each([&](const Item& i) {
         if (!(i.flags & 0x1000) || i.parent || !usecode.has_class(i.shape)) return;
         const std::string cls = usecode.class_name(i.shape);
-        if (cls == "KEYPADNS" || cls == "KEYPADEW") {
-            if (Item* keypad = world_->get(i.id)) keypad->flags &= static_cast<std::uint16_t>(~0x1000);
+        const bool laser = cls == "BLASERNS" || cls == "BLASEREW" || cls == "BLASER1";
+        const bool wall_gun = (cls == "LAZERNS" || cls == "LAZEREW") && i.frame < 4;
+        if (cls == "KEYPADNS" || cls == "KEYPADEW" || laser || wall_gun) {
+            if (Item* item = world_->get(i.id)) item->flags &= static_cast<std::uint16_t>(~0x1000);
+            if (wall_gun) wall_guns.push_back(i.id);
         } else if (cls == "TIMER") {
             restarts.emplace_back(i.id, std::uint16_t{0x20});
         } else if (cls == "ROLLB_NS" || cls == "ROLLB_EW") {
@@ -768,6 +826,35 @@ void Game::load_save_file(const std::filesystem::path& path) {
     restoring_fast_area_ = true;
     world_->set_camera(player->x, player->y, player->z);
     restoring_fast_area_ = false;
+    if (world_->hooks().start_event) {
+        for (ObjId id : wall_guns) {
+            const Item* gun = world_->get(id);
+            if (gun && (gun->flags & kItemFastArea)) world_->hooks().start_event(id, 0x20);
+        }
+    }
+    // A spider bomb let loose (CRU_SPID, item 0x560) becomes the crawler
+    // 0x584, steered by the player's facing in its thrower's event 0x20, a
+    // loop whose process the load drops: saved on its way, it stood still
+    // for good (No Regret issue #6, same class). The crawler gets status 0x80
+    // from that loop, the only usecode that makes it. It turns back into the
+    // item the loop starts from, which makes a new crawler at the same place:
+    // its 500 steps start again and the release sound (91) plays again. Not
+    // handled: a bomb still in its release (the end of use(), lost too),
+    // lying as the item 0x560 as any other on the floor.
+    if (world_->hooks().call_class_event) {
+        std::vector<ObjId> spiders;
+        world_->for_each([&](const Item& i) {
+            if (i.shape == 0x584 && !i.parent && (i.flags & 0x80)) spiders.push_back(i.id);
+        });
+        for (ObjId id : spiders) {
+            Item* crawler = world_->get(id);
+            if (!crawler) continue;
+            world_->set_shape(*crawler, 0x560);
+            world_->set_frame(*crawler, 0);
+            const std::uint8_t args[] = {static_cast<std::uint8_t>(id), static_cast<std::uint8_t>(id >> 8)};
+            world_->hooks().call_class_event("CRU_SPID", 0x20, id, args);
+        }
+    }
     // An NPC saved while its death played (dead, last action 0x12 or 0x14,
     // short of the action's last frame): without its animation process it
     // would stay as it was, often still standing, and never become a body
@@ -1067,7 +1154,10 @@ void Game::new_game(int difficulty) {
 // @orig 11D8:31CF
 void Game::update(std::uint32_t elapsed_us) {
     // The enhancements window edits config_ in place.
+    no_regret_moves_.apply(anims_, weapon_overlay_, config_.front_roll, config_.crouched_steps);
     if (world_) {
+        world_->set_no_regret_moves(no_regret_moves_.installed() && config_.front_roll,
+                                    no_regret_moves_.installed() && config_.crouched_steps);
         world_->set_follow_player(config_.follow_player);
         world_->set_precise_aim(config_.precise_aim);
         world_->set_remains_loot(config_.remains_loot);
@@ -1136,14 +1226,16 @@ void Game::update(std::uint32_t elapsed_us) {
         kernel_->advance_time(step);
         const double t0 = profile_clock_ ? profile_clock_() : 0;
         kernel_->run_slice();
-        const double t1 = profile_clock_ ? profile_clock_() : 0;
-        animate_scenery();
-        if (profile_clock_) {
-            profile_.kernel_us += t1 - t0;
-            profile_.scenery_us += profile_clock_() - t1;
-        }
+        if (profile_clock_) profile_.kernel_us += profile_clock_() - t0;
         left -= step;
         if (!more || movie_ || kernel_->slice_interrupted()) break;
+    }
+    // The drawing of the view: one animation pass at most, whatever the
+    // frame rate (issue #42).
+    if (!movie_) {
+        const double t1 = profile_clock_ ? profile_clock_() : 0;
+        animate_scenery();
+        if (profile_clock_) profile_.scenery_us += profile_clock_() - t1;
     }
     if (config_.barrel_leaks) burn_in_fires();
     // Port addition: the glass debris fly and the piles follow them.
@@ -1176,10 +1268,17 @@ void Game::update(std::uint32_t elapsed_us) {
     apply_status_bar_mouse_range();
 }
 
-// @orig 1038:01B1 1188:1719
-void Game::animate_scenery() {
+// @orig 1038:01B1
+void Game::count_game_pass() {
     if (modal()) return;
     ++game_passes_;
+    scenery_due_ = true;
+}
+
+// @orig 1188:1719
+void Game::animate_scenery() {
+    if (!scenery_due_ || modal()) return;
+    scenery_due_ = false;
     animate_items(*world_, game_passes_, animated_at_, [this](std::uint16_t shape) {
         const Shape* s = shapes_.get(shape);
         return s ? static_cast<int>(s->frames().size()) : 0;

@@ -88,7 +88,7 @@ void ShapeCache::keep_only(std::span<const std::uint16_t> shapes) {
         if (s < keep.size()) keep[s] = true;
     }
     for (std::size_t s = 0; s < entries_.size(); ++s) {
-        if (entries_[s] && !keep[s]) {
+        if (entries_[s] && !keep[s] && !entries_[s]->pinned) {
             bytes_ -= entries_[s]->bytes.size();
             entries_[s].reset();
         }
@@ -99,6 +99,17 @@ ShapeCache::Stats ShapeCache::stats() const {
     std::size_t held = 0;
     for (const auto& e : entries_) held += e != nullptr;
     return {held, bytes_, misses_, file_ ? file_->requests() : 0};
+}
+
+// @orig none: port addition, the No Regret moves
+int ShapeCache::append_frames(std::uint16_t shape, std::span<const ShapeFrame> frames) {
+    if (!get(shape)) return -1;
+    Entry& e = *entries_[shape];
+    e.pinned = true;  // keep_only() would drop the frames added
+    Shape& s = *e.shape;
+    const int first = static_cast<int>(s.frames().size());
+    for (const ShapeFrame& f : frames) s.append(f);
+    return first;
 }
 
 namespace {

@@ -773,6 +773,15 @@ public:
     };
     Offset glide_offset(ObjId id) const;
     static constexpr std::uint32_t kGlideUs = 200000;
+    // Port addition (the "No Regret" page of the enhancements window,
+    // no_regret_moves.hpp): Crusader: No Regret's front roll and crouched
+    // steps for the Silencer, on only once its data is installed.
+    void set_no_regret_moves(bool front_roll, bool crouched_steps) {
+        front_roll_ = front_roll;
+        crouched_steps_ = crouched_steps;
+    }
+    bool front_roll() const { return front_roll_; }
+    bool crouched_steps() const { return crouched_steps_; }
     // The view is put on another target: the follow's goal, the old target's
     // place, is dropped. Following resumes when the new target moves.
     void stop_following() { follow_active_ = false; }
@@ -949,6 +958,8 @@ private:
         std::uint32_t left_us = 0;
     };
     Glide glide_;
+    bool front_roll_ = false;
+    bool crouched_steps_ = false;
     bool follow_active_ = false;  // follow_goal_ is set
     std::int32_t follow_goal_[3] = {0, 0, 0};
     struct FollowSample {

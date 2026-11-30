@@ -5,6 +5,7 @@
 #include "core/language.hpp"
 #include "core/dtable.hpp"
 #include "core/movie_subtitles.hpp"
+#include "core/no_regret.hpp"
 #include "core/png_writer.hpp"
 #include "core/sha256.hpp"
 #include "engine/palette_fader.hpp"
@@ -3382,6 +3383,114 @@ void test_scenery_guard_after_load(const std::filesystem::path& data) {
     CHECK(game.machine().faults().empty());
 }
 
+// Issue #41, three reporters' saves (English 1.01): the moving lasers
+// (BLASERNS, BLASEREW) stood still after a load and the wall guns (LAZEREW)
+// no longer fired. Both were saved with status 0x1000, the mark of their
+// running process (BLASER fn 0x20, LAZEREW event 0x20), which the port does
+// not load; with the bit set, nothing starts them again. Each laser busy in
+// the save moves again, and each busy wall gun runs its loop.
+void test_lasers_after_load(const std::filesystem::path& data) {
+    struct Case {
+        const char* save;
+        std::vector<ObjId> lasers, guns;
+    };
+    const Case cases[] = {
+        {"issue41-lasers-mobiles-figes.sav", {449, 3118, 4019, 4602, 4871, 7017}, {}},
+        {"issue41-lanceurs-muraux-muets.sav", {6747}, {2123, 6754, 6928, 7693, 7717, 8668}},
+        {"issue41-laser-bleu-devant-porte.sav", {1651, 3026}, {}},
+    };
+    for (const Case& c : cases) {
+        Game game(data, test_saves(data));
+        game.load_save_file(test_saves(data) / c.save);
+        World& w = game.world();
+        std::map<ObjId, std::set<std::pair<std::int32_t, std::int32_t>>> places;
+        for (int f = 0; f < 600; ++f) {
+            game.update(kFrameUs);
+            for (ObjId id : c.lasers)
+                if (const Item* laser = w.get(id)) places[id].emplace(laser->x, laser->y);
+        }
+        for (ObjId id : c.lasers) {
+            std::printf("lasers after load: %s, laser %u went through %zu places\n", c.save, id, places[id].size());
+            CHECK(places[id].size() > 2);
+        }
+        for (ObjId id : c.guns) {
+            int runs = 0;
+            game.kernel().for_each_process([&](const Process& p) { runs += p.owner() == id; });
+            const Item* gun = w.get(id);
+            std::printf("lasers after load: %s, wall gun %u, %d processes, status 0x%04X\n", c.save, id, runs,
+                        gun ? gun->flags : 0);
+            CHECK(runs >= 1 && gun && (gun->flags & 0x1000));
+        }
+        CHECK(game.machine().faults().empty());
+    }
+    // A damaged wall gun (frame 4 and above) keeps the bit with no loop in
+    // the original's own saves: SAVEGAME.13's 3573 and 8014 (frame 6) have
+    // none among the saved processes. They stay silent.
+    Game game(data, test_saves(data));
+    game.load_save(13);
+    for (int f = 0; f < 60; ++f) game.update(kFrameUs);
+    for (ObjId id : {ObjId{3573}, ObjId{8014}}) {
+        int runs = 0;
+        game.kernel().for_each_process([&](const Process& p) { runs += p.owner() == id; });
+        const Item* gun = game.world().get(id);
+        CHECK(gun && gun->frame >= 4 && runs == 0);
+    }
+}
+
+// A spider bomb let loose (item 0x560, CRU_SPID) becomes the crawler 0x584,
+// which runs where the player faces in its thrower's event 0x20; saved on
+// its way, it stood still after a load, the loop's process dropped (No
+// Regret issue #6, same class). It goes on after the load.
+void test_spider_bomb_after_load(const std::filesystem::path& data) {
+    const auto dir = std::filesystem::temp_directory_path() / "crusader_spider_bomb_test";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    Game game(data, test_saves(data));
+    game.set_save_dir(dir);
+    game.load_save_file(test_saves(data) / "SAVEGAME.2");
+    game.update(kFrameUs);
+    World& w = game.world();
+    const Item* player = w.get(1);
+    CHECK(player != nullptr);
+    if (!player) return;
+    // A direction with room for 300 units of crawling, which the player faces.
+    int dir_faced = -1;
+    for (int d = 0; d < 16 && dir_faced < 0; d += 2) {
+        const World::Point from{player->x + kDirectionDx[d] * 64, player->y + kDirectionDy[d] * 64, player->z};
+        const World::Point to{from.x + kDirectionDx[d] * 300, from.y + kDirectionDy[d] * 300, from.z};
+        const SweepResult r = sweep(w, 0x584, 0, from, to, kSweepNoGround);
+        if (r.ok && r.blocker == 0) dir_faced = d;
+    }
+    CHECK(dir_faced >= 0);
+    if (dir_faced < 0) return;
+    w.npc_record(1)[npc::kDirection] = static_cast<std::uint8_t>(dir_faced);
+    const ObjId bomb = w.create(0x560, 0);
+    w.pop_to_coords(player->x + kDirectionDx[dir_faced] * 64, player->y + kDirectionDy[dir_faced] * 64, player->z);
+    const std::uint8_t args[] = {static_cast<std::uint8_t>(bomb), static_cast<std::uint8_t>(bomb >> 8)};
+    CHECK(w.hooks().call_class_event && w.hooks().call_class_event("CRU_SPID", 0x20, bomb, args));
+    const auto crawler = [&game]() -> World::Point {
+        World::Point at{-1, -1, -1};
+        game.world().for_each([&](const Item& i) {
+            if (i.shape == 0x584 && !i.parent && (i.flags & 0x80)) at = {i.x, i.y, i.z};
+        });
+        return at;
+    };
+    for (int f = 0; f < 30; ++f) game.update(kFrameUs);
+    const World::Point saved = crawler();
+    game.save_game(9);
+    game.load_save(9);
+    const World::Point loaded = crawler();
+    for (int f = 0; f < 30; ++f) game.update(kFrameUs);
+    const World::Point later = crawler();
+    std::printf("spider bomb after load: (%d, %d) saved, (%d, %d) loaded, (%d, %d) 30 frames later\n", saved.x,
+                saved.y, loaded.x, loaded.y, later.x, later.y);
+    // Loaded where it was saved, give or take the step the new loop takes at once.
+    CHECK(saved.x >= 0 && std::abs(loaded.x - saved.x) <= 8 && std::abs(loaded.y - saved.y) <= 8);
+    CHECK(later.x >= 0 && (later.x != loaded.x || later.y != loaded.y));
+    CHECK(game.machine().faults().empty());
+    std::filesystem::remove_all(dir);
+}
+
 // Status 0x1000 saved while a process of the item's class ran (the
 // processes are not loaded): a running timer (TIMER) and a rolling roller
 // (ROLLB_NS, ROLLB_EW) get their loop started again (events 0x20 and 0x21),
@@ -3681,6 +3790,13 @@ void test_security_camera(const std::filesystem::path& data) {
         if (in_view) w.move_item(1, cam->x + 256, cam->y + 256, 0);
         else w.move_item(1, cam->x - 64, cam->y + 400, 0);
         const int range = range_if_visible(w, kCamera, 1);
+        // Seeing is meeting `other` in the sweep: no NPC sees itself (the
+        // port took a sweep that met nothing for a sight, No Regret issue #6).
+        int self_seen = 0;
+        w.for_each([&](const Item& i) {
+            if (is_npc_id(i.id) && !i.off_map && !i.parent && range_if_visible(w, i.id, i.id) != 0) ++self_seen;
+        });
+        CHECK(self_seen == 0);
         std::set<int> frames;
         bool beep = false;
         for (int f = 0; f < 600; ++f) {
@@ -4607,6 +4723,88 @@ void test_weapon_out_with_stance_bit_clear(const std::filesystem::path& data) {
     CHECK(last_action(game) == 2 || last_action(game) == 0x2D);
     CHECK(w.get(1)->y < y0 - 32);
     CHECK(turned == 0);
+    CHECK(game.machine().faults().empty());
+}
+
+// Port addition (GitHub issue #25, no_regret_moves.hpp): with the data of
+// Crusader: No Regret (its CD image or install in the repository's "noregret"
+// or "isos" folder), the Silencer gets its front roll and crouched steps.
+// Ctrl + Up rolls him forward on frames taken from No Regret, and leaves him
+// kneeling; kneeling, Alt + Left steps aside (0x35). Switched off, Ctrl + Up
+// is the original's again and the actions are gone.
+void test_no_regret_moves(const std::filesystem::path& data) {
+    const std::filesystem::path root = std::filesystem::path(CRUSADER_LANGUAGES_DIR).parent_path();
+    set_no_regret_dirs({root / "noregret", root / "isos"});
+    Game game(data, test_saves(data));
+    set_no_regret_dirs({});
+    if (!no_regret_available()) {
+        std::printf("no regret moves: no No Regret data, skipped\n");
+        return;
+    }
+    const Shape* silencer = game.shapes().get(1);
+    const std::size_t remorse_frames = 3960;
+    CHECK(silencer && silencer->frames().size() > remorse_frames);
+    game.config().front_roll = true;
+    game.config().crouched_steps = true;
+    game.load_save(13);
+    settle(game);
+    World& w = game.world();
+    const Item* p = w.get(1);
+    CHECK(game.animations().action(1, 5) != nullptr);
+    const int dir = w.npc_direction(1) & 0xF;
+    const std::int32_t x0 = p->x, y0 = p->y;
+    game.key(kScCtrl, false, true, 0);
+    game.key(0x48, true, true, kLeftCtrl | kCtrl);
+    bool rolled = false, borrowed = false;
+    for (int i = 0; i < 6; ++i) {
+        game.update(kFrameUs);
+        rolled = rolled || last_action(game) == 5;
+    }
+    game.key(0x48, true, false, kLeftCtrl | kCtrl);
+    game.key(kScCtrl, false, false, 0);
+    for (int i = 0; i < 120 && actor_busy(game.kernel(), 1); ++i) {
+        game.update(kFrameUs);
+        borrowed = borrowed || p->frame >= remorse_frames;
+    }
+    const std::int32_t moved = std::max(std::abs(p->x - x0), std::abs(p->y - y0));
+    const bool kneels = w.npc_record(1)[npc::kFlags13] & 0x04;
+    std::printf("no regret roll: dir %d, action 0x%X, moved %d, No Regret frames %d, kneeling %d\n", dir,
+                last_action(game), moved, borrowed, kneels);
+    CHECK(rolled && borrowed && moved >= 32 && kneels);
+
+    // Kneeling, Alt + Left: the crouched step to the left.
+    game.key(kScAlt, false, true, 0);
+    game.key(0x4B, true, true, kLeftAlt | kAlt);
+    bool stepped = false;
+    for (int i = 0; i < 6; ++i) {
+        game.update(kFrameUs);
+        stepped = stepped || last_action(game) == 0x35;
+    }
+    game.key(0x4B, true, false, kLeftAlt | kAlt);
+    game.key(kScAlt, false, false, 0);
+    settle(game);
+    std::printf("no regret crouched step: last action 0x%X, kneeling %d\n", last_action(game),
+                (w.npc_record(1)[npc::kFlags13] & 0x04) != 0);
+    CHECK(stepped && (w.npc_record(1)[npc::kFlags13] & 0x04));
+
+    // Off: the actions are No Remorse's again, Ctrl + Up no longer rolls.
+    game.config().front_roll = false;
+    game.config().crouched_steps = false;
+    game.update(kFrameUs);
+    CHECK(game.animations().action(1, 5) == nullptr && game.animations().action(1, 0x35) == nullptr);
+    const AnimAction* idle = game.animations().action(1, 0x33);
+    CHECK(idle && idle->frame_count() == 6);  // No Remorse's 0x33
+    game.key(kScCtrl, false, true, 0);
+    game.key(0x48, true, true, kLeftCtrl | kCtrl);
+    bool rolled_off = false;
+    for (int i = 0; i < 6; ++i) {
+        game.update(kFrameUs);
+        rolled_off = rolled_off || last_action(game) == 5;
+    }
+    game.key(0x48, true, false, kLeftCtrl | kCtrl);
+    game.key(kScCtrl, false, false, 0);
+    settle(game);
+    CHECK(!rolled_off);
     CHECK(game.machine().faults().empty());
 }
 
@@ -5591,7 +5789,7 @@ void test_barrel_splash(const std::filesystem::path& data) {
 
 // Port addition (barrel_leaks.hpp): barrel 5070 of SAVEGAME.3 (baril2)
 // blown up on the floor of its room just behind the room's east wall
-// (7939, 7940, shape 9, x 30703..30719, the side the camera sees drawn
+// (8223, 8224 once loaded, shape 9, x 30703..30719, the side the camera sees drawn
 // black): its fire and the drops' burning behind the wall are hidden by it
 // (a patch of fire 32 units a side poked into the wall and came in front of
 // it, its flames up the black wall), and no fuel runs on past the wall (a
@@ -5610,12 +5808,16 @@ void test_fire_behind_wall(const std::filesystem::path& data) {
     CHECK(barrel && barrel->shape == 0xAA);
     if (!barrel) return;
     const std::uint16_t shape = barrel->shape;
-    const auto is_wall = [&](ObjId id) { return id == 7939 || id == 7940; };
-    for (ObjId id : {7939, 7940}) {
-        const Item* wall = w.get(static_cast<ObjId>(id));
-        CHECK(wall && wall->shape == 9 && wall->x == kWallX + 16);
-        if (!wall) return;
-    }
+    // The wall's two pieces, glob items: their ids are those the load gives
+    // when it builds the fast area again (8223, 8224), not the save's (7939
+    // and 7940, which this test took at first: it then saw no wall at all).
+    std::set<ObjId> walls;
+    w.for_each([&](const Item& i) {
+        if (i.shape == 9 && !i.parent && i.x == kWallX + 16 && i.y > 20000 && i.y < 20500) walls.insert(i.id);
+    });
+    CHECK(walls.size() == 2);
+    if (walls.size() != 2) return;
+    const auto is_wall = [&](ObjId id) { return walls.count(id) != 0; };
     // On the floor as near the wall as it is free (66 units off).
     World::Point spot{};
     bool found = false;
@@ -5912,37 +6114,26 @@ void test_rolling_barrel_trail(const std::filesystem::path& data) {
     CHECK(game.machine().faults().empty() && game.machine().unbound_intrinsic_calls().empty());
 }
 
-// Leaking barrels: two barrels stacked one on the other (save
-// baril-empile-flaque-en-l-air.sav), the upper one pierced: its fuel runs
-// down the lower one to the floor, its pool lies there (it lay on the lower
-// barrel's top, where no floor is: none showed). TRAIL_SHOTS=<folder>: a
-// picture of it.
+// Leaking barrels: two barrels stacked one on the other, the upper one
+// pierced: its fuel runs down the lower one to the floor, its pool lies there
+// (it lay on the lower barrel's top, where no floor is: none showed).
+// SAVEGAME.3's barrel 5070 below, a new one of its shape on its top (the
+// player's save of the bug, baril-empile-flaque-en-l-air.sav, was never kept).
+// TRAIL_SHOTS=<folder>: a picture of it.
 void test_stacked_barrel_leak(const std::filesystem::path& data) {
     Game game(data, test_saves(data));
     game.config().barrel_leaks = true;
-    game.load_save_file(test_saves(data) / "baril-empile-flaque-en-l-air.sav");
+    game.load_save(3);
     World& w = game.world();
-    const Item* me = w.get(1);
-    CHECK(me != nullptr);
-    if (!me) return;
-    // The barrel nearest the player standing on another.
-    ObjId upper = 0, lower = 0;
-    double best = 1e18;
-    for (ObjId id : w.rect_search(me->x - 1024, me->y - 1024, me->x + 1024, me->y + 1024)) {
-        const Item* a = w.get(id);
-        if (!a || !is_fuel_barrel(a->shape) || a->parent != 0) continue;
-        for (ObjId other : w.rect_search(a->x - 64, a->y - 64, a->x + 64, a->y + 64)) {
-            const Item* b = w.get(other);
-            if (!b || other == id || !is_fuel_barrel(b->shape) || b->parent != 0) continue;
-            const ShapeInfo* info = w.shape_info(b->shape);
-            if (!info || a->z != b->z + info->footpad_z * 8 || std::abs(a->x - b->x) > 16 || std::abs(a->y - b->y) > 16)
-                continue;
-            const double dx = a->x - me->x, dy = a->y - me->y;
-            if (dx * dx + dy * dy < best) best = dx * dx + dy * dy, upper = id, lower = other;
-        }
-    }
-    CHECK(upper != 0);
-    if (!upper) return;
+    constexpr ObjId lower = 5070;
+    const Item* base = w.get(lower);
+    CHECK(base && is_fuel_barrel(base->shape) && base->parent == 0);
+    if (!base) return;
+    const ShapeInfo* base_info = w.shape_info(base->shape);
+    const ObjId upper = w.create(base->shape, 0);
+    CHECK(upper != 0 && base_info != nullptr);
+    if (!upper || !base_info) return;
+    w.pop_to_coords(base->x, base->y, base->z + base_info->footpad_z * 8);
     const Item* top = w.get(upper);
     const Item* under = w.get(lower);
     const World::Point spot = w.location(*top);
@@ -6487,6 +6678,9 @@ void test_monitors(const std::filesystem::path& data) {
 // Animated scenery (DLIST_1198_162B): the valve 4600 of SAVEGAME.3 lets out
 // steam (STEAM2 0x511, TYPEFLAG animation type 3, speed 3), which cycles its
 // frames while on screen, one step every third pass of the game process.
+// That process runs at 30 Hz (1038:00BB), so the steam changes 10 times a
+// second whatever the frame rate (issue #42: twice as fast at 60 Hz, faster
+// still on high refresh rate screens).
 void test_scenery_animation(const std::filesystem::path& data) {
     Game game(data, test_saves(data));
     game.load_save(3);
@@ -6505,17 +6699,21 @@ void test_scenery_animation(const std::filesystem::path& data) {
     });
     CHECK(steam != 0);
     if (!steam) return;
-    std::set<int> frames;
-    int changes = 0, last = w.get(steam)->frame;
-    for (int f = 0; f < 60; ++f) {
-        game.update(kFrameUs);
-        const int now = w.get(steam)->frame;
-        frames.insert(now);
-        changes += now != last;
-        last = now;
+    // One second at 60, 144 and 240 frames a second.
+    for (const int fps : {60, 144, 240}) {
+        std::set<int> frames;
+        int changes = 0, last = w.get(steam)->frame;
+        for (int f = 0; f < fps; ++f) {
+            game.update(1'000'000 / static_cast<std::uint32_t>(fps));
+            const int now = w.get(steam)->frame;
+            frames.insert(now);
+            changes += now != last;
+            last = now;
+        }
+        std::printf("scenery animation: steam %u at %d fps, %zu frames, %d changes in 1 s\n", steam, fps,
+                    frames.size(), changes);
+        CHECK(frames.size() > 2 && changes >= 9 && changes <= 11);
     }
-    std::printf("scenery animation: steam %u, %zu frames, %d changes in 60 passes\n", steam, frames.size(), changes);
-    CHECK(frames.size() > 2 && changes >= 15 && changes <= 21);
     CHECK(game.machine().faults().empty());
 }
 
@@ -8266,7 +8464,7 @@ void test_glass_debris(const std::filesystem::path& data) {
     CHECK(game.machine().faults().empty() && game.machine().unbound_intrinsic_calls().empty());
 }
 
-int main(int argc, char** argv) {
+int run_tests(int argc, char** argv) {
     set_languages_dir(CRUSADER_LANGUAGES_DIR);  // the French texts (languages/fr/port.txt)
     const std::filesystem::path data = argc > 1 ? argv[1] : "data";
     if (!std::filesystem::exists(data / "STATIC/FIXED.DAT")) {
@@ -8289,6 +8487,11 @@ int main(int argc, char** argv) {
         test_camera_in_wide_view(data);
         test_turrets(data);
         test_player_turret(data);
+        std::printf(failures ? "%d failure(s)\n" : "all checks passed\n", failures);
+        return failures ? 1 : 0;
+    }
+    if (argc > 2 && std::string(argv[2]) == "--scenery-animation") {
+        test_scenery_animation(data);
         std::printf(failures ? "%d failure(s)\n" : "all checks passed\n", failures);
         return failures ? 1 : 0;
     }
@@ -8320,6 +8523,14 @@ int main(int argc, char** argv) {
     }
     if (argc > 2 && std::string(argv[2]) == "--hover-platform") {
         test_hover_platform_after_load(data);
+        return failures ? 1 : 0;
+    }
+    if (argc > 2 && std::string(argv[2]) == "--spider-bomb") {
+        test_spider_bomb_after_load(data);
+        return failures ? 1 : 0;
+    }
+    if (argc > 2 && std::string(argv[2]) == "--lasers-after-load") {
+        test_lasers_after_load(data);
         return failures ? 1 : 0;
     }
     if (argc > 2 && std::string(argv[2]) == "--saved-busy") {
@@ -8403,6 +8614,10 @@ int main(int argc, char** argv) {
     }
     if (argc > 2 && std::string(argv[2]) == "--offscreen-death") {
         test_offscreen_death_reaches_last_frame(data);
+        return failures ? 1 : 0;
+    }
+    if (argc > 2 && std::string(argv[2]) == "--no-regret") {
+        test_no_regret_moves(data);
         return failures ? 1 : 0;
     }
     if (argc > 2 && std::string(argv[2]) == "--jump-down") {
@@ -8538,6 +8753,8 @@ int main(int argc, char** argv) {
     test_saved_busy_items(data);
     test_hover_platform_after_load(data);
     test_scenery_guard_after_load(data);
+    test_lasers_after_load(data);
+    test_spider_bomb_after_load(data);
     test_monitor(data);
     test_security_camera(data);
     test_camera_in_wide_view(data);
@@ -8558,6 +8775,7 @@ int main(int argc, char** argv) {
     test_hack_mover(data);
     test_hard_landing(data);
     test_jump_down_ends_standing(data);
+    test_no_regret_moves(data);
     test_offscreen_death_reaches_last_frame(data);
     test_blocked_step(data);
     test_shot_kills(data);
@@ -8629,4 +8847,15 @@ int main(int argc, char** argv) {
     std::filesystem::remove(test_saves(data) / ("SAVEGAME." + std::to_string(Game::kAutoSave)), ignored);
     std::printf(failures ? "%d failure(s)\n" : "all game checks passed\n", failures);
     return failures ? 1 : 0;
+}
+
+// An exception (a missing save, a corrupt file) ends the run with its
+// message and a failure, not an abort that tells nothing.
+int main(int argc, char** argv) {
+    try {
+        return run_tests(argc, argv);
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "FAIL: exception: %s\n", e.what());
+        return 1;
+    }
 }

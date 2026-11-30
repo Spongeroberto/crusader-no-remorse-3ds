@@ -59,6 +59,11 @@ public:
         : archive_(&archive), layout_(layout), entries_(archive.count()) {}
     ShapeCache(FlexFile& file, ShapeLayout layout) : file_(&file), layout_(layout), entries_(file.count()) {}
     const Shape* get(std::uint16_t shape);
+    // Port addition (the No Regret moves, no_regret_moves.hpp): adds frames
+    // after the shape's last, before any of its frames is in use (pointers to
+    // them may move). Returns the number of the first, -1 without the shape.
+    // The shape is then held for good: keep_only() leaves it.
+    int append_frames(std::uint16_t shape, std::span<const ShapeFrame> frames);
 
     // From a FlexFile only (no-ops otherwise): reads the shapes not held yet,
     // and drops every shape not in `shapes`.
@@ -87,6 +92,7 @@ private:
     struct Entry {
         std::vector<std::uint8_t> bytes;  // from a FlexFile; the shape points into it
         std::optional<Shape> shape;
+        bool pinned = false;  // frames appended (append_frames): never dropped
     };
     Entry& add(std::uint16_t shape, std::vector<std::uint8_t> bytes);
     void check_reach(const Shape& shape);

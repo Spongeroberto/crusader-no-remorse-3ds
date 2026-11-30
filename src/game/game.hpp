@@ -45,6 +45,7 @@
 #include "engine/world/casings.hpp"
 #include "engine/world/damage_marks.hpp"
 #include "engine/world/lighting.hpp"
+#include "engine/world/no_regret_moves.hpp"
 #include "engine/world/render.hpp"
 #include "engine/world/world.hpp"
 #include "engine/world/world_mouse.hpp"
@@ -486,8 +487,11 @@ private:
     void next_start_up_movie();
     // Without an audio device, mixes the time that passed (see set_audio_device).
     void mix_elapsed(std::uint32_t elapsed_us);
-    // The game process's pass (1038:01B1) and the animation of the scenery
-    // it asks for (DS:2C52), unless a modal screen pauses the game.
+    // A tick of the game process (1038:01B1, 30 Hz): a pass counted and an
+    // animation of the scenery asked for (DS:2C52), unless a modal screen
+    // pauses the game. The next frame runs that animation (1188:1719), once
+    // however many ticks it spans.
+    void count_game_pass();
     void animate_scenery();
     // The game view and the status bar, without the cursor. With `keep_view`
     // (a movie's background), under a modal screen or during a movie, the
@@ -537,6 +541,9 @@ private:
     Palette palette_;
     UsecodeFile usecode_;
     ShapeCache shapes_;
+    // Port addition (GitHub issue #25): Crusader: No Regret's moves, from the
+    // player's copy of No Regret (no_regret_moves.hpp).
+    NoRegretMoves no_regret_moves_;
     FlexArchive gumps_flex_;
     ShapeCache gumps_;
     FontSet fonts_;
@@ -609,6 +616,7 @@ private:
     // at the last animation pass of the scenery (DS:2D3B), item_anim.hpp.
     std::uint32_t game_passes_ = 0;
     std::uint32_t animated_at_ = 0;
+    bool scenery_due_ = false;  // DS:2C52
     // Sounds of the last movies: the mixer may still read the last one for a
     // buffer after it is stopped.
     std::deque<std::shared_ptr<const std::vector<std::int8_t>>> movie_sounds_;
