@@ -21,7 +21,7 @@
 #include <array>
 #include <cstring>
 
-#include "top_screen_shbin.h"
+#include "top_screen_shader_shbin.h"
 
 namespace crusader::ctr {
 
@@ -41,7 +41,7 @@ public:
         if (ok_) return true;
         if (!C3D_Init(kCommandBytes)) return false;
         c3d_ = true;
-        dvlb_ = DVLB_ParseFile(reinterpret_cast<u32*>(const_cast<u8*>(top_screen_shbin)), top_screen_shbin_size);
+        dvlb_ = DVLB_ParseFile(reinterpret_cast<u32*>(const_cast<u8*>(top_screen_shader_shbin)), top_screen_shader_shbin_size);
         if (!dvlb_) return fail();
         shaderProgramInit(&program_);
         shaderProgramSetVsh(&program_, &dvlb_->DVLE[0]);
