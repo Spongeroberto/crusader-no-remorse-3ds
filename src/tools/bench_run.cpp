@@ -92,6 +92,12 @@ std::string run_bench(const BenchOptions& o) {
     const auto saves =
         o.saves.empty() ? std::filesystem::temp_directory_path() / "crusader-bench-saves" : o.saves;
     Game game(o.data, saves, {}, o.stream_shapes);
+    if (o.enhancements) {
+        GameConfig& c = game.config();
+        c.follow_player = c.directional_move = c.directional_aim = true;
+        c.impact_marks = c.blood_marks = c.casings = c.barrel_leaks = c.glass_debris = true;
+        c.remains_loot = c.fix_original_bugs = true;
+    }
     game.new_game(0);
     const double load_ms = (now() - t0) / 1000.0;
     const long peak_after_load = peak_kb();
@@ -119,6 +125,14 @@ std::string run_bench(const BenchOptions& o) {
         if (game.mouse_in_play() && probe.drawn > 0) {
             in_play = true;
             break;
+        }
+    }
+    if (o.at) {
+        game.world().teleport(1, (*o.at)[0], (*o.at)[1], (*o.at)[2], game.world().current_map());
+        for (int i = 0; i < 30; ++i) {
+            game.update(kFrameUs);
+            RenderStats settle;
+            game.render(screen, &settle);
         }
     }
     if (o.walk) game.key(0x48, true, true, 0);

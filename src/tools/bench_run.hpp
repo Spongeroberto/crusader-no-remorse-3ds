@@ -4,7 +4,9 @@
 // update and the render separately.
 #pragma once
 
+#include <array>
 #include <filesystem>
+#include <optional>
 #include <functional>
 #include <string>
 
@@ -31,6 +33,11 @@ struct BenchOptions {
     // A third of the way in, the player is teleported to another map, and back
     // two thirds of the way: map loading and freed shapes are exercised too.
     bool map_tour = false;
+    // When set, the player is teleported there (usecode units, current map)
+    // before the timed frames: a run at a chosen place.
+    std::optional<std::array<int, 3>> at;
+    // The enhancements a fresh install turns on (GameConfig::set_fresh_install_defaults), lighting off.
+    bool enhancements = false;
     int width = 640, height = 480;
     bool walk = false;  // up arrow held for the whole run
     bool fire = false;  // space tapped every 40 frames
