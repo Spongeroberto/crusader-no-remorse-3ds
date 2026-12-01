@@ -150,7 +150,10 @@ bool AviMovie::parse_header(std::span<const std::uint8_t> d) {
 // @orig none: the "idx1" index, taken only when its entries follow one
 // another from the start of the "movi" list to its end, i.e. when they are
 // exactly the chunks a walk finds. Offsets are from the "movi" type, or from
-// the file start in some writers.
+// the file start in some writers. Most cutscenes' indexes give some audio
+// chunks a size of 0 (entry 511 of 01A, then one in about 500): an entry
+// whose size does not reach the next entry's offset takes it from the
+// chunk's header, a read or two instead of one per chunk.
 bool AviMovie::chunks_from_index(std::size_t movi, std::size_t movi_end, std::size_t idx1, std::uint32_t size) {
     std::vector<std::uint8_t> index(size);
     read_at(idx1, index);
@@ -161,12 +164,19 @@ bool AviMovie::chunks_from_index(std::size_t movi, std::size_t movi_end, std::si
     for (std::size_t e = 0; e + 16 <= index.size(); e += 16) {
         const std::uint32_t id = read_u32(index, e);
         const std::size_t offset = read_u32(index, e + 8);
-        const std::uint32_t chunk_size = read_u32(index, e + 12);
+        std::uint32_t chunk_size = read_u32(index, e + 12);
         if (e == 0) {
             if (offset == 4) base = movi;
             else if (offset != next) return false;
         }
-        if (base + offset != next || next + 8 > movi_end || chunk_size > movi_end - next - 8) return false;
+        if (base + offset != next || next + 8 > movi_end) return false;
+        const std::size_t following = e + 32 <= index.size() ? base + read_u32(index, e + 24) : movi_end;
+        if (next + 8 + chunk_size + (chunk_size & 1) != following && !(following == movi_end && next + 8 + chunk_size == movi_end)) {
+            std::array<std::uint8_t, 8> head{};
+            read_at(next, head);
+            chunk_size = read_u32(head, 4);
+        }
+        if (chunk_size > movi_end - next - 8) return false;
         chunks.push_back({id, next + 8, chunk_size});
         next += 8 + chunk_size + (chunk_size & 1);
     }
