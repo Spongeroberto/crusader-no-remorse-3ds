@@ -7,7 +7,7 @@ cmake_minimum_required(VERSION 3.21)
 #       -DCMAKE_TOOLCHAIN_FILE=$DEVKITPRO/cmake/3DS.cmake \
 #       -DCRUSADER_3DS_TOOLS=<folder with makerom and bannertool> \
 #       [-DCRUSADER_PERSONAL_DATA=<game data folder>] [-DCRUSADER_3DS_MOVIES=OFF]
-project(crusader-3ds CXX)
+project(crusader-3ds CXX ASM)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -21,8 +21,13 @@ include(../cmake/cia.cmake)
 set(CRUSADER_PERSONAL_DATA "" CACHE PATH "Game data to bundle in a personal CIA (never share it)")
 option(CRUSADER_3DS_MOVIES "Bundle the cutscenes (FLICS, about 450 MB) in the personal CIA" ON)
 
+# The top screen's picture goes through the GPU (common/top_screen_gpu.hpp):
+# one vertex shader, embedded.
+ctr_add_shader_library(top_screen_shader ../common/top_screen.v.pica)
+dkp_add_embedded_binary_library(top_screen_shader_bin top_screen_shader)
+
 add_executable(crusader-3ds main.cpp)
-target_link_libraries(crusader-3ds PRIVATE crusader_game)
+target_link_libraries(crusader-3ds PRIVATE crusader_game top_screen_shader_bin citro3d)
 target_include_directories(crusader-3ds PRIVATE "${repo}/src" "${CMAKE_CURRENT_SOURCE_DIR}/../common")
 
 ctr_generate_smdh(crusader-3ds.smdh

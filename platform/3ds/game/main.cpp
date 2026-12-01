@@ -15,6 +15,7 @@
 #include "ctr_audio.hpp"
 #include "game/game.hpp"
 #include "top_screen.hpp"
+#include "top_screen_gpu.hpp"
 
 #include <3ds.h>
 
@@ -29,8 +30,9 @@
 #include <string>
 #include <vector>
 
-// The picture is drawn by the CPU and needs only a few MiB the GPU can read;
-// the rest of the 64 MiB goes to the ordinary heap.
+// The picture is drawn by the CPU and needs only a few MiB the GPU can read
+// (the framebuffers, the sound, the top screen's expanded picture); the rest
+// of the 64 MiB goes to the ordinary heap.
 extern "C" {
 u32 __ctru_linear_heap_size = 4u << 20;
 u32 __stacksize__ = 0x40000;  // as the CIA asks (app.rsf StackSize)
@@ -44,9 +46,19 @@ constexpr const char* kRoot = "sdmc:/3ds/crusader";
 
 double now_us() { return static_cast<double>(svcGetSystemTick()) / (SYSCLOCK_ARM11 / 1'000'000.0); }
 
-// The top screen's refreshes since start-up, counted by GSP's event thread.
+// The top screen's refreshes since start-up, counted by GSP's event thread:
+// by citro3d when the picture goes through the GPU (it takes the VBlank0
+// event, TopScreenGpu::vblanks), else here.
 std::atomic<u32> g_vblanks{0};
 void count_vblank(void*) { g_vblanks.fetch_add(1, std::memory_order_relaxed); }
+bool g_citro3d_counts = false;
+u32 vblanks() { return g_citro3d_counts ? ctr::TopScreenGpu::vblanks() : g_vblanks.load(); }
+
+// One frame in kCpuPictureEvery shows the top screen's picture the old way,
+// converted by the CPU straight into the framebuffer (top_screen.hpp), the
+// others through the GPU (top_screen_gpu.hpp): the frame times on the bottom
+// screen compare the two (docs/3ds/display.md).
+constexpr int kCpuPictureEvery = 10;
 
 // A steady 30 fps: a picture is shown for two refreshes, never one, and the
 // game advances by the refreshes that passed. The kernel ticks at 60 Hz, so
@@ -510,6 +522,11 @@ void wait_for_start() {
 
 int main() {
     gfxInitDefault();
+    // The top screen's picture through the GPU; without citro3d or its
+    // memory, the CPU converts it as before.
+    ctr::TopScreenGpu gpu;
+    g_citro3d_counts = gpu.init();
+    if (!g_citro3d_counts) gspSetEventCallback(GSPGPU_EVENT_VBlank0, count_vblank, nullptr, false);
     // New 3DS: 804 MHz and the L2 cache. The CIA asks for both in its
     // exheader (app.rsf); a .3dsx started from the Homebrew Launcher gets
     // them only from this call. A classic 3DS ignores it.
@@ -575,15 +592,19 @@ int main() {
         // and the right eye is made from the picture and its depth.
         std::vector<std::uint8_t> depth, right_eye;
 
-        gspSetEventCallback(GSPGPU_EVENT_VBlank0, count_vblank, nullptr, false);
-        u32 last_frame = g_vblanks.load(), last_swap = last_frame;
+        u32 last_frame = vblanks(), last_swap = last_frame;
         double fps_since = now_us();
         int frames = 0;
         double update_us = 0, render_us = 0, present_us = 0, slowest_us = 0;
+        // The top screen's picture, each way (the right eye's shifting left
+        // out): its time and frames since the last stats line.
+        long frame_number = 0;
+        double picture_us[2] = {0, 0};  // GPU, CPU
+        int picture_frames[2] = {0, 0};
         while (aptMainLoop()) {
             hidScanInput();
             const double t = now_us();
-            const u32 vblank = g_vblanks.load();
+            const u32 vblank = vblanks();
             const u32 played = std::min(vblank - last_frame, kMaxRefreshesPlayed);
             last_frame = vblank;
             const double frame_us = played * kRefreshUs;
@@ -600,17 +621,48 @@ int main() {
             }
             game.render(screen);
             const double t_rendered = now_us();
-            ctr::draw_to_top_screen(screen, game.palette());
-            if (slider > 0) ctr::draw_right_eye(screen, game.palette(), slider, right_eye);
+            // The picture: the left eye, and the right made from it in 3D.
+            const bool cpu_picture = !gpu.ok() || frame_number++ % kCpuPictureEvery == 0;
+            const Palette& palette = game.palette();
+            const int w = screen.stored_width(), h = screen.stored_height();
+            double picture = 0, from = now_us();
+            if (cpu_picture) ctr::draw_to_top_screen(screen, palette);
+            else gpu.draw(GFX_LEFT, w, h, 1, palette, [&](int y) { return screen.row(y); });
+            picture += now_us() - from;
+            if (slider > 0) {
+                // The shift is made on the CPU either way; only the right eye's
+                // conversion goes through the GPU.
+                ctr::make_right_eye(screen, slider, right_eye);
+                from = now_us();
+                if (cpu_picture) {
+                    ctr::detail::draw_top_eye(GFX_RIGHT, w, h, palette,
+                                              [&](int x, int y) { return right_eye[std::size_t(y) * w + x]; });
+                } else {
+                    gpu.draw(GFX_RIGHT, w, h, 1, palette,
+                             [&](int y) { return right_eye.data() + std::size_t(y) * w; });
+                }
+                picture += now_us() - from;
+            }
             bottom.update(stats);
-            gfxFlushBuffers();
+            if (cpu_picture) {
+                gfxFlushBuffers();
+            } else {
+                // The GPU wrote the top screen: only the bottom one was written
+                // through the CPU's cache.
+                from = now_us();
+                gpu.finish();
+                picture += now_us() - from;
+                GSPGPU_FlushDataCache(gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, nullptr, nullptr), 320 * 240 * 3);
+            }
+            picture_us[cpu_picture] += picture;
+            ++picture_frames[cpu_picture];
             const double t_presented = now_us();
             // A swap shows at the refresh after it is asked for. The previous
             // one was asked for at refresh `last_swap` and shown at the next:
             // asking from refresh last_swap + 2 on keeps it up for two.
-            while (g_vblanks.load() - last_swap < kRefreshesPerFrame) gspWaitForVBlank();
+            while (vblanks() - last_swap < kRefreshesPerFrame) gspWaitForVBlank();
             gfxSwapBuffers();
-            last_swap = g_vblanks.load();
+            last_swap = vblanks();
             // The buffer just shown is drawn into next: wait until it is off screen.
             gspWaitForVBlank();
             update_us += t_updated - t;
@@ -619,16 +671,22 @@ int main() {
             slowest_us = std::max(slowest_us, frame_us);
             ++frames;
             // Once a second: the frame rate, the slowest frame and the average
-            // time of each part (without the wait for the screen).
+            // time of each part (without the wait for the screen), then the
+            // top screen's picture through the GPU / the CPU (p), the right
+            // eye's shift left out. Short labels: the line must fit 320 pixels.
             if (t - fps_since >= 1'000'000.0) {
-                char line[96];
-                std::snprintf(line, sizeof line, "%4.1f fps max %3.0f u%4.1f d%4.1f s%4.1f",
-                              frames * 1'000'000.0 / (t - fps_since), slowest_us / 1000.0,
-                              update_us / frames / 1000.0, render_us / frames / 1000.0, present_us / frames / 1000.0);
+                const auto ms = [](double us, int n) { return n ? us / n / 1000.0 : 0.0; };
+                char line[128];
+                std::snprintf(line, sizeof line, "%.1f %.0f u%.1f d%.1f s%.1f p%.1f/%.1f",
+                              frames * 1'000'000.0 / (t - fps_since), slowest_us / 1000.0, ms(update_us, frames),
+                              ms(render_us, frames), ms(present_us, frames), ms(picture_us[0], picture_frames[0]),
+                              ms(picture_us[1], picture_frames[1]));
                 stats = line;
                 frames = 0;
                 fps_since = t;
                 update_us = render_us = present_us = slowest_us = 0;
+                picture_us[0] = picture_us[1] = 0;
+                picture_frames[0] = picture_frames[1] = 0;
             }
         }
     } catch (const std::exception& e) {
@@ -638,6 +696,7 @@ int main() {
     }
 
     if (romfs) romfsExit();
+    gpu.fini();
     gfxExit();
     return 0;
 }

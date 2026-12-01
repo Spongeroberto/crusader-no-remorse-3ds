@@ -88,3 +88,35 @@ Open:
   above, is not tried.
 - Lime3DS shows the eyes side by side or as anaglyph (`render_3d`, `factor_3d` in
   `qt-config.ini`), which is how this was first checked.
+
+## Through the GPU
+
+**Decision (2026-12-02): the top screen's picture goes through the GPU**
+(`platform/3ds/common/top_screen_gpu.hpp`), measured in the spike
+(`pica-lighting.md`, "Lean data") at 8.68 ms against 10.68 ms for the CPU conversion
+on a classic 3DS, the same picture.
+
+1. The CPU expands the palette indices row by row into a linear RGB8 picture (512×256,
+   B, G, R), flushed.
+2. The transfer engine tiles it into a `GPU_RGB8` texture in VRAM (vertical flip).
+3. citro3d draws one textured quad (`GPU_NEAREST`, texture replace) onto a 240×400
+   RGBA8 render target, and the transfer engine copies it into the eye's BGR8
+   framebuffer. The render target has no citro3d output: citro3d never swaps, the game
+   keeps its own pacing and `gfxSwapBuffers`. All of it is queued in one citro3d frame
+   (`GX_CMDLIST_FLUSH`: without it citro3d flushes the whole linear heap) and runs while
+   the CPU draws the bottom screen; `finish()` waits for it before the swap.
+4. citro3d takes GSP's VBlank0 event (and sets it again after the HOME menu), so the
+   game's refresh count is `C3D_FrameCounter(0)` when citro3d is up.
+
+- **Right eye:** the shift (`make_right_eye`) stays on the CPU; its conversion goes
+  through the same GPU path, after the left eye's.
+- **Bottom screen:** unchanged, CPU, single-buffered; only its framebuffer is flushed on
+  GPU frames. The loading screen and the bench keep the CPU conversion.
+- **Fallback:** without citro3d or its memory (384 KiB linear, of the 4 MiB linear heap)
+  the CPU path is used.
+- **Comparison on the console:** one frame in 10 shows the picture the old way. The
+  bottom screen's stats line ends with `p<gpu>/<cpu>`, ms a frame for the top picture
+  each way (both eyes in 3D, the shift left out); the line is now
+  `fps max u d s p` without the `fps`/`max` labels so it fits 320 pixels.
+
+Open: the console numbers of the full path (the spike timed steps 1–2 only).

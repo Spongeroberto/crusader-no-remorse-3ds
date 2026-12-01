@@ -66,9 +66,9 @@ constexpr float kEyeShiftPerDepth = 4.0f / 48;
 // nearer one kept where two land on the same place. The gaps a shift opens
 // show what lies behind, so each takes the pixel to its right (the far side
 // of a shift to the left), or, at the right edge, the left eye's last.
-// `scratch` holds the shifted picture between calls.
-inline void draw_right_eye(const Surface8& screen, const Palette& palette, float slider,
-                           std::vector<std::uint8_t>& scratch) {
+// make_right_eye writes it, as palette indices, w x h (the stored size) into
+// `scratch`, which holds it between calls; draw_right_eye also shows it.
+inline void make_right_eye(const Surface8& screen, float slider, std::vector<std::uint8_t>& scratch) {
     const int w = screen.stored_width(), h = screen.stored_height();
     std::array<int, 256> shift;
     for (int d = 0; d < 256; ++d) {
@@ -96,6 +96,12 @@ inline void draw_right_eye(const Surface8& screen, const Palette& palette, float
             else out[x] = behind;
         }
     }
+}
+
+inline void draw_right_eye(const Surface8& screen, const Palette& palette, float slider,
+                           std::vector<std::uint8_t>& scratch) {
+    make_right_eye(screen, slider, scratch);
+    const int w = screen.stored_width(), h = screen.stored_height();
     detail::draw_top_eye(GFX_RIGHT, w, h, palette, [&](int x, int y) { return scratch[std::size_t(y) * w + x]; });
 }
 

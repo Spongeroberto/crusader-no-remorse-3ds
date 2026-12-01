@@ -1,0 +1,26 @@
+; The top screen's picture through the GPU (top_screen_gpu.hpp): one quad,
+; a place on the 400 x 240 picture and its texture coordinate per vertex.
+
+.fvec proj[4]
+
+.constf consts(0.0, 1.0, 0.0, 0.0)
+.alias zero consts.xxxx
+.alias one consts.yyyy
+
+.out outpos position
+.out outtc0 texcoord0
+
+.alias inxy v0
+.alias intc v1
+
+.proc main
+	mov r0.xy, inxy
+	mov r0.z, zero
+	mov r0.w, one
+	dp4 outpos.x, proj[0], r0
+	dp4 outpos.y, proj[1], r0
+	dp4 outpos.z, proj[2], r0
+	dp4 outpos.w, proj[3], r0
+	mov outtc0, intc
+	end
+.end
