@@ -18,6 +18,7 @@
 // "\n\r"; the port replaces the lines of the keys it knows, keeps the other
 // lines and their order, and ends lines with "\r\n" like the installer.
 
+#include "core/key_config.hpp"
 #include "core/pad_config.hpp"
 
 #include <cstdint>
@@ -104,6 +105,13 @@ public:
     // debris fly the way the shot that broke it went, and blasts blow them
     // away (glass_debris.hpp).
     bool glass_debris = false;
+    // Port addition, written only when set: "lasersight", a red beam from the
+    // muzzle shows where the next shot goes in the aiming mode, locking on
+    // the target it would take (laser_sight.hpp).
+    bool laser_sight = false;
+    // Port addition, written only when green: "lasercolor", the laser
+    // sight's colour, red (0) or green (1).
+    int laser_colour = 0;
     // Port addition, a cheat written only when set: "remainsloot", an enemy
     // burnt, melted, electrocuted or blown apart drops beside its remains the
     // loot its body would have held (death_loot.hpp); the original destroys it.
@@ -134,6 +142,11 @@ public:
     // 3D (engine/world/lighting.hpp): lamps, screens, flashes and explosions
     // light the scene around them, with shadows.
     bool lighting = false;
+    // Port addition, written when not medium: "lightingquality", how much
+    // work the 3D lighting does (LightingQuality): 0 "low" (old GPUs: the
+    // shadows at half resolution, the smoke coarser), 1 "medium", 2 "high"
+    // (smoother shadows, the lamps' soft too, finer smoke).
+    int lighting_quality = 1;
     // Port addition, written when off: "volumetricsmoke", with the 3D
     // lighting, explosions and shots leave smoke and liquids steam, volumes
     // lit by the scene.
@@ -163,6 +176,11 @@ public:
     // separated) of the news the player saw (news.hpp); the others are
     // counted on the main menu's news button. The last 64 are kept.
     std::vector<std::uint32_t> news_seen;
+    // Port addition, written only when set: "fullscreen", the window was in
+    // desktop fullscreen when the player last switched it (Alt+Enter), so the
+    // game starts that way again (issue #40). Not an enhancements key: a file
+    // with only it still gets the fresh install's settings.
+    bool fullscreen = false;
     // Port addition, written when changed: controller rumble and its strength
     // (0..100 percent).
     bool vibration = true;
@@ -176,6 +194,9 @@ public:
     // Port addition, written only when changed: "padmap" (comma-separated
     // action numbers, see PadButton), "padaim" and "paddeadzone".
     PadSettings pad;
+    // Port addition (issue #34), written only when changed: "keymap" (comma-
+    // separated inputs, in the order of KeyActionId).
+    KeySettings keys;
 
     // A missing or unreadable file gives the defaults.
     static GameConfig load(const std::filesystem::path& path);

@@ -1021,12 +1021,55 @@ void test_options(const std::filesystem::path& data) {
     CHECK(o->focus() == O::kQuitLine && o->pressed(O::kQuit));
     press(game, 0x4B, true);
     press(game, 0x1C, false, 0x0D);
-    // The enhancements window holds the controller screen, first row of its
-    // first page ("controles").
+    // The enhancements window holds the keyboard screen, then the controller
+    // screen, first rows of its first page ("controles").
     CHECK(o->enhancements() && !o->gamepad());
     game.render(screen);
     press(game, 0x1C, false, 0x0D);
     CHECK(o->enhancements()->page() == EnhancementsScreen::Page::Controls);
+    press(game, 0x1C, false, 0x0D);
+    // Issue #34: the keyboard screen binds the next key or mouse button the
+    // platform hands over while it waits.
+    const KeyboardScreen* keys = o->keyboard();
+    CHECK(keys && keys->focus() == 0 && !game.waiting_for_key());
+    if (keys) {
+        game.render(screen);
+        press(game, 0x1C, false, 0x0D);
+        CHECK(keys->waiting() && game.waiting_for_key() && !game.waiting_for_pad());
+        game.render(screen);
+        game.key_input(0x11);  // forward on W
+        CHECK(!game.waiting_for_key() && game.config().keys.inputs[kKeyForward] == 0x11);
+        if (const char* shots = std::getenv("TRAIL_SHOTS")) {
+            game.render(screen);
+            write_png(std::filesystem::path(shots) / "keyboard-screen.png", screen, game.palette());
+        }
+        // In every language, the names and values fit their boxes: the
+        // combinations as they are by default, and every key and button.
+        const TextWriter writer(game.fonts(), KeyboardScreen::kFont);
+        for (const char* language : {"en", "fr", "de"}) {
+            select_language(language);
+            for (int row = 0; row < KeyboardScreen::kActionRows; ++row) {
+                const auto v = keys->value_rect(row);
+                const int label = writer.measure(tr(kKeyActions[static_cast<std::size_t>(row)].label)).width;
+                const int value = writer.measure(keys->value_of(row)).width;
+                if (8 + label >= v.x0 - keys->row_rect(row).x0 || 8 + value > v.x1 - v.x0)
+                    std::printf("  too wide (%s): %s (%d) / %s (%d)\n", language, tr(kKeyActions[static_cast<std::size_t>(row)].label), label,
+                                keys->value_of(row).c_str(), value);
+                CHECK(8 + label < v.x0 - keys->row_rect(row).x0 && 8 + value <= v.x1 - v.x0);
+            }
+            for (int input = 1; input <= kInputMouse + kMouseButtons; ++input) {
+                if (input >= 0x100 && input <= kInputMouse) continue;
+                const int value = writer.measure(input_label(input)).width;
+                if (8 + value > keys->value_rect(0).x1 - keys->value_rect(0).x0)
+                    std::printf("  too wide (%s): %s (%d)\n", language, input_label(input).c_str(), value);
+                CHECK(8 + value <= keys->value_rect(0).x1 - keys->value_rect(0).x0);
+            }
+        }
+        select_language("");
+        press(game, 0x01, false, 0x1B);  // Escape closes the keyboard screen only
+        CHECK(!o->keyboard() && o->enhancements() && o->enhancements()->page() == EnhancementsScreen::Page::Controls);
+    }
+    press(game, 0x50, true);
     press(game, 0x1C, false, 0x0D);
     const GamepadScreen* pad = o->gamepad();
     using G = GamepadScreen;
@@ -1117,6 +1160,7 @@ void test_options(const std::filesystem::path& data) {
     CHECK(game.menu() && !game.menu()->options());
     const GameConfig with_pad = GameConfig::load(cfg);
     CHECK(with_pad.pad.buttons[kPadLeftBumper] == kPadFire && !with_pad.pad.is_default());
+    CHECK(with_pad.keys.inputs[kKeyForward] == 0x11);
     std::filesystem::remove(cfg);
     CHECK(game.machine().faults().empty());
 }
@@ -1286,7 +1330,8 @@ void test_online_texts_fit(const std::filesystem::path& data) {
     game.enable_online(
         [](const std::string& url) -> std::optional<std::string> {
             if (url == kLatestReleaseUrl) return R"({"tag_name": "v1.44.0", "html_url": "https://example.org/r"})";
-            return R"({"news": [{"date": "2026-11-01T00:00:00Z", "title": "News"}]})";
+            // Kept on well after its date: the test runs on the real clock.
+            return R"({"news": [{"date": "2026-11-01T00:00:00Z", "expires": "2100-01-01T00:00:00Z", "title": "News"}]})";
         },
         [](const std::string&) {}, true);
     game.open_menu();
@@ -3434,6 +3479,39 @@ void test_lasers_after_load(const std::filesystem::path& data) {
         game.kernel().for_each_process([&](const Process& p) { runs += p.owner() == id; });
         const Item* gun = game.world().get(id);
         CHECK(gun && gun->frame >= 4 && runs == 0);
+    }
+}
+
+// Issue #45 (and the same game's issue #41 save, mission 12): 48 items of
+// map 19's cell (56,26), mission 10, were in the table but in no cell chain,
+// cut at a load by a stale NPC id at the chain's head. They survived every
+// map change since; in mission 13 (map 25) their glob egg 0xA51 kept
+// expanding, walls of map 19 closing the corridor, and the rest was drawn.
+// Loading drops them and the glob items of that egg: no item on the map out
+// of a cell, no glob 0xA51 wall, and the corridor's own items stay.
+void test_unreachable_items_dropped(const std::filesystem::path& data) {
+    for (const char* save : {"issue45-salle-generateurs-murs-mission13.sav", "issue41-laser-bleu-devant-porte.sav"}) {
+        Game game(data, test_saves(data));
+        game.load_save_file(test_saves(data) / save);
+        World& w = game.world();
+        for (int f = 0; f < 60; ++f) game.update(kFrameUs);
+        int unreachable = 0, eggs = 0, walls = 0;
+        w.for_each([&](const Item& i) {
+            if (i.shape == 0x10 && i.quality == 0xA51) ++eggs;
+            if (i.shape == 0x23B && i.x == 28687 && i.y == 13343 && i.z == 112) ++walls;
+            if (is_npc_id(i.id) || i.parent || i.off_map || (i.flags & (kItemContained | kItemEthereal))) return;
+            const int cx = (i.x & 0xFFFF) >> World::kCellShift, cy = (i.y & 0xFFFF) >> World::kCellShift;
+            if (cx >= World::kGridSize || cy >= World::kGridSize) return;
+            const auto c = w.cell(cx, cy);
+            unreachable += std::find(c.begin(), c.end(), i.id) == c.end();
+        });
+        const std::size_t kept = w.cell(56, 26).size();
+        std::printf("unreachable items: %s (map %d), %d out of a cell, %d egg 0xA51, %d of its walls, %zu items in cell "
+                    "(56,26)\n",
+                    save, w.current_map(), unreachable, eggs, walls, kept);
+        CHECK(unreachable == 0 && eggs == 0 && walls == 0);
+        CHECK(w.current_map() != 25 || kept >= 20);  // map 24 has nothing there
+        CHECK(game.machine().faults().empty());
     }
 }
 
@@ -8529,6 +8607,10 @@ int run_tests(int argc, char** argv) {
         test_spider_bomb_after_load(data);
         return failures ? 1 : 0;
     }
+    if (argc > 2 && std::string(argv[2]) == "--unreachable-items") {
+        test_unreachable_items_dropped(data);
+        return failures ? 1 : 0;
+    }
     if (argc > 2 && std::string(argv[2]) == "--lasers-after-load") {
         test_lasers_after_load(data);
         return failures ? 1 : 0;
@@ -8754,6 +8836,7 @@ int run_tests(int argc, char** argv) {
     test_hover_platform_after_load(data);
     test_scenery_guard_after_load(data);
     test_lasers_after_load(data);
+    test_unreachable_items_dropped(data);
     test_spider_bomb_after_load(data);
     test_monitor(data);
     test_security_camera(data);

@@ -1,7 +1,7 @@
 // crusader: runs the game from a saved game (milestone 1: the world runs, the
 // camera moves with the arrow keys).
 //
-//   crusader [data | game.iso | GAME.GOG] [--mod DIR] [--save N | --new-game | --map N [--egg E]] [-laurie] [--fullscreen] [--auto-save-names]  (neither: the start-up movies, then the menu) [--movie NAME | --movie-overlay NAME] [--frames N [--scroll DX DY] [--walk] [--fire] [--use ID] [--hit ID] [--menu | --menu-load | --menu-credits | --menu-options | --menu-gamepad | --menu-display | --menu-new | --menu-no-limit] --png out.png [--wav out.wav] [--save-to FILE]]
+//   crusader [data | game.iso | GAME.GOG] [--mod DIR] [--save N | --new-game | --map N [--egg E]] [-laurie] [--fullscreen] [--auto-save-names]  (neither: the start-up movies, then the menu) [--movie NAME | --movie-overlay NAME] [--frames N [--scroll DX DY] [--walk] [--fire] [--laser | --laser-green [--turn N]] [--load FILE] [--use ID] [--hit ID] [--menu | --menu-load | --menu-credits | --menu-options | --menu-gamepad | --menu-display | --menu-new | --menu-no-limit] --png out.png [--wav out.wav] [--save-to FILE]]
 //
 // With --png, runs N frames of 1/60 s without a window, moving the camera by
 // (DX, DY) usecode units per frame or making the player walk, and writes the
@@ -19,6 +19,13 @@
 // and DIR/news.json instead of the network, as if the player agreed
 // (--online-ask: as if not asked yet); --menu-news, with --png, opens the
 // news from the menu.
+// --laser switches the laser sight on (laser_sight.hpp, --laser-green: a green
+// one) and draws it on the
+// picture; --turn N then holds the right arrow (N > 0) or the left (N < 0)
+// for the last |N| frames, turning the aim. --load FILE loads that saved game
+// instead of a slot.
+// --perf shows the performance overlay from the start (F11 switches it in
+// play): where a frame's time goes, the 3D lighting's part step by step.
 // Self-update (core/self_update.hpp): the update line of the main menu installs
 // the new version and restarts the game. --port-version V makes the program
 // believe it is that version (to test with --online-from, whose DIR then also
@@ -48,10 +55,12 @@
 #include "platform/process.hpp"
 #include "crusader_version.hpp"
 #include "engine/ui/christmas_hat.hpp"
+#include "engine/ui/enhancements_screen.hpp"
 #include "engine/world/ceiling_lights.hpp"
 #include "engine/world/inventory.hpp"
 #include "engine/world/projectile.hpp"
 #include "game/game.hpp"
+#include "platform/key_remap.hpp"
 #include "platform/real_shift.hpp"
 #include "platform/sdl_audio.hpp"
 #include "platform/sdl_gamepad.hpp"
@@ -61,6 +70,8 @@
 #define SDL_MAIN_HANDLED
 #include <SDL.h>
 
+#include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -229,6 +240,122 @@ void open_url(const std::string& url) {
 #endif
 }
 
+// The performance overlay (F11, or --perf at start; No Remorse issue #35):
+// where a frame's time goes, averaged over half a second, in the top left
+// corner of the screen. Drawn over the world, so never lit.
+class PerfOverlay {
+public:
+    // One frame's milliseconds: the game's update, the world drawn (with the
+    // lighting's capture), the lighting's shade, the picture presented (with
+    // the wait for the screen's refresh when vsync is on).
+    struct Frame {
+        double total = 0, update = 0, draw = 0, light = 0, present = 0;
+    };
+
+    // @orig none: port's performance overlay
+    void add(const Frame& f, const WorldLighting* lighting) {
+        sum_.total += f.total, sum_.update += f.update, sum_.draw += f.draw, sum_.light += f.light;
+        sum_.present += f.present;
+        worst_ = std::max(worst_, f.total);
+        if (lighting && lighting->captured()) {
+            const LightingTimes& t = lighting->times();
+            light_.capture += t.capture, light_.gather += t.gather, light_.prepare += t.prepare, light_.cpu += t.cpu;
+            light_.gpu.upload += t.gpu.upload, light_.gpu.draw += t.gpu.draw, light_.gpu.readback += t.gpu.readback;
+            light_.used_gpu = t.used_gpu;
+            light_.lights = t.lights, light_.boxes = t.boxes, light_.puffs = t.puffs;
+            light_.max_tile_lights = t.max_tile_lights;
+            ++lit_frames_;
+        }
+        ++frames_;
+        if (sum_.total < 500) return;
+        const double n = double(frames_), m = double(std::max(lit_frames_, 1));
+        lines_.clear();
+        char text[160];
+        std::snprintf(text, sizeof text, "%.0f FPS  FRAME %.1f MS  WORST %.1f", 1000.0 * n / sum_.total,
+                      sum_.total / n, worst_);
+        lines_.push_back(text);
+        std::snprintf(text, sizeof text, "GAME %.1f  DRAW %.1f  LIGHT %.1f  SHOW %.1f", sum_.update / n, sum_.draw / n,
+                      sum_.light / n, sum_.present / n);
+        lines_.push_back(text);
+        if (lit_frames_ > 0) {
+            std::snprintf(text, sizeof text, "CAPTURE %.1f  GATHER %.1f  %s %.1f", light_.capture / m,
+                          light_.gather / m, light_.used_gpu ? "PREPARE" : "PROCESSOR",
+                          (light_.used_gpu ? light_.prepare : light_.cpu) / m);
+            lines_.push_back(text);
+            if (light_.used_gpu) {
+                std::snprintf(text, sizeof text, "GPU: SEND %.1f  SHADE %.1f  READ %.1f", light_.gpu.upload / m,
+                              light_.gpu.draw / m, light_.gpu.readback / m);
+                lines_.push_back(text);
+            }
+            std::snprintf(text, sizeof text, "LIGHTS %zu  BOXES %zu  PUFFS %zu  TILE %d", light_.lights,
+                          light_.boxes, light_.puffs, light_.max_tile_lights);
+            lines_.push_back(text);
+        }
+        sum_ = {};
+        light_ = {};
+        worst_ = 0;
+        frames_ = lit_frames_ = 0;
+    }
+
+    // `extra`: lines under the figures (quality, view size, GPU).
+    // @orig none: port's performance overlay
+    void draw(Surface8& screen, const FontSet& fonts, const Palette& palette, const std::vector<std::string>& extra) const {
+        // The brightest and darkest colours that do not cycle (palette_cycle.hpp).
+        int bright = 15, dark = 0;
+        const auto lum = [&](int i) {
+            const Rgb& c = palette.colors[i];
+            return c.r * 3 + c.g * 6 + c.b;
+        };
+        for (int i = 15; i < 256; ++i) {
+            if (lum(i) > lum(bright)) bright = i;
+            if (lum(i) < lum(dark)) dark = i;
+        }
+        std::vector<std::string> all = lines_;
+        all.insert(all.end(), extra.begin(), extra.end());
+        if (all.empty()) return;
+        constexpr int kFont = 6, kLine = 12, kX = 6, kY = 6;
+        int width = 0;
+        for (const std::string& line : all) width = std::max(width, TextWriter(fonts, kFont).measure(line).width);
+        fill_rect(screen, kX - 4, kY - 3, std::min(kX + width + 4, screen.width - 1),
+                  std::min(kY + kLine * static_cast<int>(all.size()) + 2, screen.height - 1),
+                  static_cast<std::uint8_t>(dark));
+        int y = kY + TextWriter(fonts, kFont).baseline();
+        for (const std::string& line : all) {
+            print_tinted(screen, fonts, kFont, kX, y, line, bright);
+            y += kLine;
+        }
+    }
+
+private:
+    Frame sum_;
+    LightingTimes light_;
+    double worst_ = 0;
+    int frames_ = 0, lit_frames_ = 0;
+    std::vector<std::string> lines_;
+};
+
+// The overlay's lines under the figures: the lighting's quality, the view's
+// size, the GPU.
+// @orig none: port's performance overlay
+std::vector<std::string> perf_details(const Game& game, const Surface8& screen, const GlLighting* gpu) {
+    std::vector<std::string> lines;
+    char text[200];
+    static const char* const kQualities[] = {"LOW", "MEDIUM", "HIGH"};
+    if (game.config().lighting) {
+        std::snprintf(text, sizeof text, "VIEW %dX%d  LIGHTING %s", screen.width, screen.height,
+                      kQualities[std::clamp(game.config().lighting_quality, 0, 2)]);
+    } else {
+        std::snprintf(text, sizeof text, "VIEW %dX%d  LIGHTING OFF", screen.width, screen.height);
+    }
+    lines.push_back(text);
+    if (gpu && game.config().lighting) {
+        std::string name = gpu->description();
+        for (char& c : name) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        lines.push_back(name.substr(0, 60));
+    }
+    return lines;
+}
+
 void print_faults(Game& game) {
     for (const auto& f : game.machine().faults()) {
         std::fprintf(stderr, "usecode fault: %s (class 0x%04X ip 0x%04X)\n", f.message.c_str(), f.class_id, f.ip);
@@ -253,9 +380,13 @@ int main(int argc, char** argv) {
     bool classic = false;  // --classic: the original 640 x 480 view, stretched to the window
     bool lighting = false;  // --lighting: the 3D lighting on for this run (GameConfig::lighting)
     bool cpu_lighting = false;  // --cpu-lighting: the 3D lighting on the processor, not the GPU
+    bool perf = false;          // --perf: the performance overlay shown from the start (F11 switches it)
     bool laurie = false;
     double gamma = 1.0;
     std::int32_t scroll_x = 0, scroll_y = 0;
+    bool laser = false, laser_green = false;
+    int turn = 0;
+    std::string load_file;
     bool walk = false, fire = false, menu = false, menu_load = false, menu_credits = false, menu_options = false, menu_gamepad = false, menu_display = false,
          menu_new = false, menu_no_limit = false, menu_news = false;
     bool offline = false, online_ask = false;
@@ -294,8 +425,13 @@ int main(int argc, char** argv) {
         }
         else if (std::strcmp(argv[i], "--walk") == 0) walk = true;
         else if (std::strcmp(argv[i], "--fire") == 0) fire = true;
+        else if (std::strcmp(argv[i], "--laser") == 0) laser = true;
+        else if (std::strcmp(argv[i], "--laser-green") == 0) laser = laser_green = true;
+        else if (std::strcmp(argv[i], "--turn") == 0 && i + 1 < argc) turn = std::stoi(argv[++i]);
+        else if (std::strcmp(argv[i], "--load") == 0 && i + 1 < argc) load_file = argv[++i], save_given = true;
         else if (std::strcmp(argv[i], "--lighting") == 0) lighting = true;
         else if (std::strcmp(argv[i], "--cpu-lighting") == 0) cpu_lighting = true;
+        else if (std::strcmp(argv[i], "--perf") == 0) perf = true;
         else if (std::strcmp(argv[i], "--use") == 0 && i + 1 < argc) use = std::stoi(argv[++i]);
         else if (std::strcmp(argv[i], "--hit") == 0 && i + 1 < argc) hit = std::stoi(argv[++i]);
         else if (std::strcmp(argv[i], "--menu") == 0) menu = true;
@@ -446,7 +582,10 @@ int main(int argc, char** argv) {
         const bool start_up = !new_game && !save_given && png.empty() && movie.empty();
         if (new_game) game.new_game(0);
         else if (start_up) game.start_up();
+        else if (!load_file.empty()) game.load_save_file(load_file);
         else game.load_save(save);
+        if (laser) game.config().laser_sight = true;
+        if (laser_green) game.config().laser_colour = 1;
         if (!movie.empty()) game.play_movie(movie, movie_kind);
         Surface8 screen(png_width, png_height);
         RenderStats stats;
@@ -464,6 +603,8 @@ int main(int argc, char** argv) {
                     game.key(0x39, false, true, 0, ' ');
                     game.key(0x39, false, false, 0);
                 }
+                // --turn: an arrow held for the last |N| frames.
+                if (turn != 0 && i == frames - std::abs(turn)) game.key(turn > 0 ? 0x4D : 0x4B, true, true, 0);
                 game.update(kFrameUs);
                 // The lighting's smoke starts from what each frame shows, as in play.
                 if (lighting) game.render(screen, &stats);
@@ -533,7 +674,19 @@ int main(int argc, char** argv) {
                 game.key(0x1C, false, false, 0);
             }
             game.render(screen, &stats);
-            if (std::vector<std::uint32_t> lit; game.render_lit(screen, lit)) {
+            if (perf) {  // what the overlay looks like (its figures: those of the last frame)
+                PerfOverlay overlay;
+                std::vector<std::uint32_t> lit;
+                const std::uint64_t t0 = SDL_GetPerformanceCounter();
+                game.render_lit(screen, lit);
+                const double light_ms =
+                    1000.0 * double(SDL_GetPerformanceCounter() - t0) / double(SDL_GetPerformanceFrequency());
+                overlay.add({500, 0, 0, light_ms, 0}, game.lighting());
+                overlay.draw(screen, game.fonts(), game.palette(), perf_details(game, screen, lighting_gpu.get()));
+            }
+            std::vector<std::uint32_t> lit;
+            const bool lit_frame = game.render_lit(screen, lit);
+            if (game.render_laser(screen, lit, lit_frame) || lit_frame) {
                 std::vector<std::uint8_t> rgb(lit.size() * 3);
                 for (std::size_t i = 0; i < lit.size(); ++i) {
                     rgb[i * 3] = static_cast<std::uint8_t>(lit[i] >> 16);
@@ -554,10 +707,15 @@ int main(int argc, char** argv) {
 
         // The options screen saves its settings, as the original does.
         game.set_config_file(data / "CRUSADER.CFG");
+        // The window mode the player last chose with Alt+Enter (issue #40).
+        if (game.config().fullscreen) fullscreen = true;
         SdlPresenter presenter(kWindowTitle, Game::kScreenWidth, Game::kScreenHeight, 2, fullscreen);
         presenter.set_gamma(gamma);
         install_real_shift();  // Windows: Shift + keypad with Num Lock on (issue #14)
         if (!classic && !fullscreen) presenter.maximize();
+        // Started in fullscreen: the first return to a window is maximised too
+        // (SDL would give back the small window it was created with).
+        bool maximize_on_window = !classic && fullscreen;
         // Native resolution: the game is drawn at the largest whole fraction of
         // the window that is still 640 x 480 or more, so the pixels keep their
         // shape and a wider window shows more of the surroundings.
@@ -598,29 +756,74 @@ int main(int argc, char** argv) {
         // rejects a size of 0 with it, which ended the game at once.
         if (pad_debug) std::setvbuf(stdout, nullptr, _IONBF, 0);
         gamepad.set_settings(&game.config().pad);
+        // The player's keyboard and mouse bindings (issue #34).
+        KeyRemap remap;
+        remap.set_settings(&game.config().keys);
+        key_char_hook = &key_char;
         std::uint64_t last = SDL_GetPerformanceCounter();
         const double freq = static_cast<double>(SDL_GetPerformanceFrequency());
         double fps = 0;
+        PerfOverlay overlay;
+        PerfOverlay::Frame frame_times;
+        const auto ms = [freq](std::uint64_t from, std::uint64_t to) { return 1000.0 * double(to - from) / freq; };
         bool running = true;
         while (running) {
             SDL_Event ev;
             while (SDL_PollEvent(&ev)) {
+                remap.set_play(game.mouse_in_play());
                 if (ev.type == SDL_QUIT) running = false;
                 if (gamepad.feed(ev)) {
                     if (gamepad.quit_requested()) running = false;
                     continue;
                 }
-                // Alt+Enter: fullscreen on / off, not sent to the game.
+                // F11: the performance overlay on / off, not sent to the game.
+                if ((ev.type == SDL_KEYDOWN || ev.type == SDL_KEYUP) && ev.key.keysym.scancode == SDL_SCANCODE_F11) {
+                    if (ev.type == SDL_KEYDOWN && !ev.key.repeat) perf = !perf;
+                    continue;
+                }
+                // Alt+Enter: fullscreen on / off, not sent to the game; the
+                // next start opens the same way (issue #40).
                 if ((ev.type == SDL_KEYDOWN || ev.type == SDL_KEYUP) && ev.key.keysym.sym == SDLK_RETURN &&
                     (ev.key.keysym.mod & KMOD_ALT)) {
-                    if (ev.type == SDL_KEYDOWN && !ev.key.repeat) presenter.toggle_fullscreen();
+                    if (ev.type == SDL_KEYDOWN && !ev.key.repeat) {
+                        const bool on = presenter.toggle_fullscreen();
+                        game.remember_fullscreen(on);
+                        if (!on && maximize_on_window) {
+                            presenter.maximize();
+                            maximize_on_window = false;
+                        }
+                    }
                     continue;
+                }
+                // The keyboard screen waits for an input to bind: the next key
+                // (but Escape, which cancels) or mouse button goes to it.
+                if (game.waiting_for_key()) {
+                    if (ev.type == SDL_KEYDOWN && !ev.key.repeat && ev.key.keysym.scancode != SDL_SCANCODE_ESCAPE) {
+                        if (auto k = translate_key(ev)) {
+                            game.key_input(key_input(k->scancode, k->extended));
+                            continue;
+                        }
+                    }
+                    if (ev.type == SDL_MOUSEBUTTONDOWN) {
+                        if (auto m = translate_mouse(ev); m && m->button) {
+                            game.key_input(kInputMouse + m->button);
+                            continue;
+                        }
+                    }
                 }
                 if (auto k = translate_key(ev)) {
                     if (pad_debug) std::printf("[key] sdl keyboard %02x%s %s%s\n", k->scancode, k->extended ? " ext" : "", k->pressed ? "down" : "up", k->shift() ? " shift" : "");
-                    game.key(k->scancode, k->extended, k->pressed, k->flags, k->ascii);
+                    for (const KeyEvent& r : remap.key(*k)) game.key(r.scancode, r.extended, r.pressed, r.flags, r.ascii);
                 }
                 if (auto m = translate_mouse(ev)) {
+                    // A mouse button bound to an action sends its key instead.
+                    if (m->kind != MouseEvent::Kind::Move) {
+                        std::vector<KeyEvent> keys;
+                        if (remap.mouse_button(m->button, m->kind == MouseEvent::Kind::ButtonDown, &keys)) {
+                            for (const KeyEvent& r : keys) game.key(r.scancode, r.extended, r.pressed, r.flags, r.ascii);
+                            continue;
+                        }
+                    }
                     if (relative_mouse) {
                         const bool move = m->kind == MouseEvent::Kind::Move;
                         m->x = game.cursor().x() + (move ? m->dx : 0);
@@ -657,7 +860,9 @@ int main(int argc, char** argv) {
                 game.mouse_move(game.cursor().x() + dx, game.cursor().y() + dy);
             }
 
+            const std::uint64_t t_update = SDL_GetPerformanceCounter();
             game.update(static_cast<std::uint32_t>(seconds * 1'000'000));
+            frame_times.update = ms(t_update, SDL_GetPerformanceCounter());
             if (game.quit_requested()) running = false;
             if (game.mouse_in_play() != relative_mouse) {
                 relative_mouse = game.mouse_in_play();
@@ -668,7 +873,11 @@ int main(int argc, char** argv) {
             fit_screen();
             presenter.set_smooth(game.config().smooth_scaling);
             start_lighting_gpu();  // when the option has just been switched on
+            const std::uint64_t t_draw = SDL_GetPerformanceCounter();
             game.render(screen, &stats);
+            frame_times.draw = ms(t_draw, SDL_GetPerformanceCounter());
+            // The last frame's figures: this one's are not known yet.
+            if (perf) overlay.draw(screen, game.fonts(), game.palette(), perf_details(game, screen, lighting_gpu.get()));
             if (debug_title) {
                 int ow = 0, oh = 0;
                 presenter.output_size(&ow, &oh);
@@ -677,8 +886,17 @@ int main(int argc, char** argv) {
                 presenter.set_title(diagnostics(game, stats, fps) + size);
             }
             // Port addition (lighting option): the world lit in 3D, in true colour.
-            if (game.render_lit(screen, lit)) presenter.present_argb(lit.data(), screen.width, screen.height);
+            const std::uint64_t t_light = SDL_GetPerformanceCounter();
+            const bool lit_frame = game.render_lit(screen, lit);
+            // Port addition: the laser sight, in true colour over either.
+            const bool argb_frame = game.render_laser(screen, lit, lit_frame) || lit_frame;
+            const std::uint64_t t_present = SDL_GetPerformanceCounter();
+            if (argb_frame) presenter.present_argb(lit.data(), screen.width, screen.height);
             else presenter.present(screen, game.palette());
+            frame_times.light = ms(t_light, t_present);
+            frame_times.present = ms(t_present, SDL_GetPerformanceCounter());
+            frame_times.total = seconds * 1000.0;
+            overlay.add(frame_times, lit_frame ? game.lighting() : nullptr);
         }
         print_faults(game);
         restart = game.restart_requested();

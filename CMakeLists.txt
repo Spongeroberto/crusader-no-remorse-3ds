@@ -24,8 +24,13 @@ if(NOT SDL2_FOUND)
   set(SDL_SHARED OFF CACHE BOOL "" FORCE)
   set(SDL_STATIC ON CACHE BOOL "" FORCE)
   set(SDL_TEST OFF CACHE BOOL "" FORCE)
+  # Two mirrors of the same tarball: GitHub's release CDN sometimes fails (HTTP 618),
+  # and the hash makes sure both serve identical bytes.
   FetchContent_Declare(SDL2
-    URL https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-2.32.10.tar.gz)
+    URL https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-2.32.10.tar.gz
+        https://www.libsdl.org/release/SDL2-2.32.10.tar.gz
+    URL_HASH SHA256=5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
   FetchContent_MakeAvailable(SDL2)
 endif()
 if(TARGET SDL2::SDL2-static)
@@ -47,6 +52,7 @@ add_library(crusader_core
   src/core/weapon_overlay.cpp
   src/core/font.cpp
   src/core/game_config.cpp
+  src/core/key_config.cpp
   src/core/data_info.cpp
   src/core/iso_image.cpp
   src/core/dtable.cpp
@@ -105,6 +111,7 @@ add_library(crusader_engine
   src/engine/world/casings.cpp
   src/engine/world/barrel_leaks.cpp
   src/engine/world/glass_debris.cpp
+  src/engine/world/laser_sight.cpp
   src/engine/world/lighting.cpp
   src/engine/world/no_regret_moves.cpp
   src/engine/world/ceiling_lights.cpp
@@ -147,6 +154,7 @@ add_library(crusader_engine
   src/engine/ui/help_screen.cpp
   src/engine/ui/credits.cpp
   src/engine/ui/gamepad_screen.cpp
+  src/engine/ui/keyboard_screen.cpp
   src/engine/ui/enhancements_screen.cpp
   src/engine/ui/news_screen.cpp
   src/engine/ui/movie_player.cpp
@@ -183,6 +191,7 @@ add_library(crusader_platform
   src/platform/sdl_input.cpp
   src/platform/real_shift.cpp
   src/platform/sdl_gamepad.cpp
+  src/platform/key_remap.cpp
   src/platform/sdl_audio.cpp
   src/platform/gl_lighting.cpp
   src/platform/http_get.cpp

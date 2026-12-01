@@ -52,9 +52,12 @@ Entry entry_of(std::string_view line) {
 constexpr std::string_view kEnhancementKeys[] = {
     "followplayer", "directionalmove", "viewzoom", "smoothscaling", "lighting", "volumetricsmoke", "flashlight",
     "ceilinglights", "ambientlight", "nativeresolution", "autosave", "directionalaim", "drawonaim", "preciseaim",
-    "togglerun", "impactmarks", "bloodmarks", "goremode", "casings", "barrelleaks", "glassdebris", "remainsloot",
-    "language", "fixoriginalbugs", "vibration", "vibrationintensity", "frontroll", "crouchedsteps"
+    "togglerun", "impactmarks", "bloodmarks", "goremode", "casings", "barrelleaks", "glassdebris", "lasersight", "lasercolor", "remainsloot",
+    "language", "fixoriginalbugs", "vibration", "vibrationintensity", "frontroll", "crouchedsteps", "lightingquality"
 };
+
+// "lightingquality": low, medium, high (GameConfig::lighting_quality).
+constexpr std::string_view kLightingQualities[] = {"low", "medium", "high"};
 
 bool is_enhancement_key(std::string_view key) {
     return std::find(std::begin(kEnhancementKeys), std::end(kEnhancementKeys), key) != std::end(kEnhancementKeys);
@@ -129,6 +132,10 @@ GameConfig GameConfig::parse(std::string_view text) {
         else if (key == "viewzoom") c.view_zoom_pct = view_zoom_pct_of(value);
         else if (key == "smoothscaling") c.smooth_scaling = value == "true";
         else if (key == "lighting") c.lighting = value == "true";
+        else if (key == "lightingquality") {
+            for (int q = 0; q < 3; ++q)
+                if (value == kLightingQualities[q]) c.lighting_quality = q;
+        }
         else if (key == "volumetricsmoke") c.volumetric_smoke = value != "false";
         else if (key == "flashlight") c.flashlight = value != "false";
         else if (key == "ceilinglights") c.ceiling_lights = value != "false";
@@ -145,6 +152,8 @@ GameConfig GameConfig::parse(std::string_view text) {
         else if (key == "casings") c.casings = value == "true";
         else if (key == "barrelleaks") c.barrel_leaks = value == "true";
         else if (key == "glassdebris") c.glass_debris = value == "true";
+        else if (key == "lasersight") c.laser_sight = value == "true";
+        else if (key == "lasercolor") c.laser_colour = value == "green" ? 1 : 0;
         else if (key == "remainsloot") c.remains_loot = value == "true";
         else if (key == "language") c.language = value;
         else if (key == "checkupdates") c.check_updates = value == "false" ? 0 : value == "true" ? 1 : -1;
@@ -169,10 +178,21 @@ GameConfig GameConfig::parse(std::string_view text) {
             while (!raw.empty() && is_blank(raw.back())) raw.remove_suffix(1);
             c.no_regret_path = std::string(raw);
         }
+        else if (key == "fullscreen") c.fullscreen = value == "true";
         else if (key == "vibration") c.vibration = value != "false";
         else if (key == "vibrationintensity") c.vibration_intensity = std::clamp(number(value), 0, 100);
         else if (key == "padaim") c.pad.aim = std::clamp(number(value), 1, PadSettings::kAimLevels);
         else if (key == "paddeadzone") c.pad.dead_zone = std::clamp(number(value), 0, PadSettings::kDeadZoneLevels - 1);
+        else if (key == "keymap") {
+            std::string_view rest = value;
+            for (int& in : c.keys.inputs) {
+                if (rest.empty()) break;
+                const auto comma = rest.find(',');
+                const int input = number(rest.substr(0, comma));
+                in = is_key_input(input) || is_mouse_input(input) ? input : kInputNone;
+                rest = comma == std::string_view::npos ? std::string_view{} : rest.substr(comma + 1);
+            }
+        }
         else if (key == "padmap") {
             std::string_view rest = value;
             for (int& b : c.pad.buttons) {
@@ -247,7 +267,13 @@ std::string GameConfig::text() const {
     out.set("casings", casings ? "true" : "false");
     out.set("barrelleaks", barrel_leaks ? "true" : "false");
     out.set("glassdebris", glass_debris ? "true" : "false");
+    if (laser_sight) out.set("lasersight", "true");
+    else out.erase("lasersight");
+    if (laser_colour == 1) out.set("lasercolor", "green");
+    else out.erase("lasercolor");
     out.set("lighting", lighting ? "true" : "false");
+    if (lighting_quality != 1) out.set("lightingquality", std::string(kLightingQualities[std::clamp(lighting_quality, 0, 2)]));
+    else out.erase("lightingquality");
     if (!volumetric_smoke) out.set("volumetricsmoke", "false");
     else out.erase("volumetricsmoke");
     out.set("flashlight", flashlight ? "true" : "false");
@@ -279,6 +305,8 @@ std::string GameConfig::text() const {
     else out.erase("frontroll");
     if (crouched_steps) out.set("crouchedsteps", "true");
     else out.erase("crouchedsteps");
+    if (fullscreen) out.set("fullscreen", "true");
+    else out.erase("fullscreen");
     if (!vibration) out.set("vibration", "false");
     else out.erase("vibration");
     if (vibration_intensity != 100) out.set("vibrationintensity", std::to_string(vibration_intensity));
@@ -296,6 +324,14 @@ std::string GameConfig::text() const {
         out.set("padmap", buttons);
         out.set("padaim", std::to_string(pad.aim));
         out.set("paddeadzone", std::to_string(pad.dead_zone));
+    }
+    // The keyboard and mouse bindings, likewise.
+    if (keys.is_default()) {
+        out.erase("keymap");
+    } else {
+        std::string inputs;
+        for (const int in : keys.inputs) inputs += (inputs.empty() ? "" : ",") + std::to_string(in);
+        out.set("keymap", inputs);
     }
     std::string s;
     for (const std::string& line : out.lines_) s += line + "\r\n";

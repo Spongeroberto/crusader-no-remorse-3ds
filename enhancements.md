@@ -17,6 +17,7 @@ The changes fall into four groups:
 
 1. [Enhancements screen](#1-enhancements-screen)
 2. [Gamepad support](#2-gamepad-support)
+   - [2b. Keyboard and mouse bindings](#2b-keyboard-and-mouse-bindings)
 3. [Directional movement (left stick)](#3-directional-movement-left-stick)
 4. [Directional aiming (right stick)](#4-directional-aiming-right-stick)
    - [4b. Precise aim](#4b-precise-aim)
@@ -28,6 +29,7 @@ The changes fall into four groups:
    - [7d. 3D lighting](#7d-3d-lighting)
    - [7e. Leaking barrels](#7e-leaking-barrels)
    - [7f. Glass debris](#7f-glass-debris)
+   - [7g. Laser sight](#7g-laser-sight)
 8. [Autosave](#8-autosave)
    - [8b. Language](#8b-language)
 9. [Toggle run](#9-toggle-run)
@@ -73,6 +75,7 @@ The original has nothing like it. This screen gathers every option the port adds
 
 | Row (EN / FR) | Effect | CFG key |
 |---|---|---|
+| KEYBOARD AND MOUSE / CLAVIER ET SOURIS | Opens the keyboard and mouse screen (section 2b) | `keymap` |
 | CONTROLLER / MANETTE | Opens the controller screen | — |
 | DIRECTIONAL MOVE / MODE DIRECTIONNEL | Toggles directional movement | `directionalmove` |
 | DIRECTIONAL AIM / VISEE DIRECTIONNELLE | Toggles directional aiming | `directionalaim` |
@@ -91,6 +94,7 @@ The original has nothing like it. This screen gathers every option the port adds
 | SMOOTHING / LISSAGE | Bilinear filtering of the picture | `smoothscaling` |
 | CAMERA FOLLOW / SUIVI CAMERA | Toggles camera follow | `followplayer` |
 | 3D LIGHTING / ECLAIRAGE 3D | Lights the world in 3D, with shadows (section 7d) | `lighting` |
+| LIGHTING QUALITY / QUALITE ECLAIRAGE | With the 3D lighting: LOW (old GPUs: shadows found at half resolution, coarser smoke), MEDIUM, HIGH (smoother soft shadows, the lamps' shadows soft too, finer smoke and steam); Enter cycles, left / right step; MEDIUM by default (section 7d) | `lightingquality` |
 | VOLUMETRIC SMOKE / FUMEE 3D | With the 3D lighting: smoke of explosions and shots, steam of liquids (section 7d); on by default | `volumetricsmoke` |
 | FLASHLIGHT / LAMPE TORCHE | With the 3D lighting: the Silencer's lamp lights in front of him (section 7d); on by default, L or the controller's FLASHLIGHT action (Select) switches it in play | `flashlight` |
 | CEILING LIGHTS / PLAFONNIERS | With the 3D lighting: lamps under the rooms' ceilings light them, placed by hand room by room (section 7d); on by default | `ceilinglights` |
@@ -105,6 +109,8 @@ The original has nothing like it. This screen gathers every option the port adds
 | CASINGS / DOUILLES | Firearms eject casings that stay on the floor (section 7c) | `casings` |
 | LEAKING BARRELS / FUITES DES BARILS | Explosive barrels take more bullets; each pierces them, their fuel makes a pool that catches fire when they blow up and burns whoever stands in it; a barrel left in the fire blows up (section 7e) | `barrelleaks` |
 | GLASS DEBRIS / ECLATS DE VERRE | A glass wall shatters into pieces that fly the way the shot went, bounce and scatter on the floor; blasts blow them about (section 7f) | `glassdebris` |
+| LASER SIGHT / VISEUR LASER | In the aiming mode, a beam from the muzzle shows where the next shot goes and locks on its target; faint in clear air, it shines in the smoke; it replaces the crosshair (section 7g) | `lasersight` |
+| LASER COLOUR / COULEUR LASER | RED / ROUGE or GREEN / VERT (left / right too); greyed without the laser sight | `lasercolor` |
 
 *GAME / JEU*
 
@@ -141,7 +147,7 @@ Under the panel, two lines recall the keys: CTRL + UP: FRONT ROLL / CTRL + HAUT 
 - Enter activates the row: opens a page, toggles an option. A page opens on its first row.
 - Escape, or BACK / RETOUR, goes back from a page to the first page, with that page's row focused; on the first page it closes the window.
 - Mouse: clicking a row focuses and activates it.
-- While the controller screen is open, it receives every event until it closes.
+- While the controller or the keyboard screen is open, it receives every event until it closes.
 - Changes apply to the in-memory configuration at once. They are written to `CRUSADER.CFG` when the Options screen closes, like the original options.
 
 ---
@@ -241,7 +247,7 @@ Handhelds have no keyboard to type a save's name, and the original refuses to sa
 Files: `src/engine/ui/load_screen.*` (`set_auto_name`, `dated_name`), `src/game/game.cpp` (`auto_save_name_function`), `src/game/main.cpp`.
 
 ### 2.9 Controller screen
-- Opened from the first row (CONTROLLER / MANETTE) of the Enhancements screen's CONTROLS / CONTROLES page.
+- Opened from the second row (CONTROLLER / MANETTE) of the Enhancements screen's CONTROLS / CONTROLES page.
 - Two columns, rows 18 px apart:
   - on the left, the 22 actions, then "aim speed", "dead zone", "defaults" and "back";
   - on the right, the bound input ("A", "LB", … or "NONE"), or `< n / 5 >` for the two stick settings.
@@ -258,6 +264,45 @@ Files: `src/engine/ui/load_screen.*` (`set_auto_name`, `dated_name`), `src/game/
 The environment variable `CRUSADER_PAD_DEBUG=1` prints the detected controller (name, GUID, SDL mapping) and each raw and translated input. It helps diagnose a wrong mapping on handhelds.
 
 A wrong mapping is fixed with SDL's own `SDL_GAMECONTROLLERCONFIG` variable (or `SDL_GAMECONTROLLERCONFIG_FILE`, a `gamecontrollerdb.txt`), which takes precedence over everything else. The port also corrects the SDL mappings it knows to be wrong (`kGamepadMappingFixes` in `sdl_gamepad.cpp`): the 8BitDo Ultimate 2 Wireless over Bluetooth on Linux, whose right stick SDL took for the triggers (issue #23).
+
+---
+
+## 2b. Keyboard and mouse bindings
+
+**Files:** `src/core/key_config.*`, `src/platform/key_remap.*`, `src/engine/ui/keyboard_screen.*` (GitHub issue #34)
+
+The original's keys are fixed. The port lets the player move each action of play to another key or to a mouse button.
+
+### 2b.1 Actions
+The screen lists 26 actions, each with one input (a key or a mouse button):
+- the moves: forward, backward, turn left, turn right;
+- fire;
+- the original's three modifiers: SHIFT / MAJ (run), CTRL (roll, kneel), ALT (step aside, walk while aiming);
+- the combinations: run (Shift + up), roll left / right (Ctrl + left / right), step left / right (Alt + left / right), kneel or stand (Ctrl + down), front roll (Ctrl + up);
+- jump, previous / next weapon, previous / next item, use item, medical kit, select object, enter, flashlight, detonate bomb.
+
+### 2b.2 Defaults and unbound inputs
+- By default each action is on its original key, and the combinations are on nothing: they work with the keys of their parts, as in the original. Their row shows those keys ("CTRL + LEFT ARROW"), following the modifier and the arrow wherever they are bound.
+- An input bound to nothing keeps its original role: its own key, or the mouse button's walk (right) and fire (left). Binding W to "forward" leaves the up arrow walking too.
+- A combination bound to a key presses the modifier first and releases it last, like the controller.
+
+### 2b.3 In play only
+- The bindings apply only in play. In the menus, the screens, the message boxes and the terminals, every key and button keeps its role, so save names are typed and the menus clicked as usual.
+- A release always undoes what its press did, even if a menu opened in between.
+- The Shift, Ctrl and Alt bits of the key events follow the keys sent: a modifier key bound to another action no longer acts as a modifier; a key bound to a modifier acts as one. Num Lock and Caps Lock come from the keyboard.
+- Two inputs held on the same key send it once (the game counts a key once).
+- The controller is not affected: it sends the original keys.
+
+### 2b.4 Keyboard and mouse screen
+- Opened from the first row (KEYBOARD AND MOUSE / CLAVIER ET SOURIS) of the Enhancements screen's CONTROLS / CONTROLES page.
+- One row per action, 14 px apart: the action on the left, its input on the right, then "defaults" and "back". The keys that type a character are named after the player's keyboard layout (an AZERTY keyboard shows A where a QWERTY one shows Q); the others by name (SPACE / ESPACE, LEFT ARROW / FLECHE GAUCHE...).
+- **Binding**: clicking an action's value, or pressing Enter on it, makes the screen wait (PRESS A KEY...).
+  - The next key or mouse button (left, right, middle, side buttons) is bound. It does not reach the game.
+  - The action the input was on loses it (an input does one thing).
+  - Escape or **10 seconds** without input cancel the wait, so Escape cannot be bound. F11 and Alt+Enter keep their roles (performance overlay, fullscreen).
+- **Delete** unbinds the focused action.
+- "Defaults" restores the original keys.
+- The focused row is kept while the Enhancements window stays open.
 
 ---
 
@@ -383,7 +428,7 @@ The search above works on the ground, in 16-way directions. A target on another 
 - **These stay 640×480, centred**: menus, screens (options, load, keypad, computers…), cutscenes, status bar, message boxes, cursor and autosave icon. The rest of the screen is black behind menus and cutscenes.
 - Mouse coordinates are mapped to this centred 640×480 block.
 - With the option off, or with `--classic` on the command line: the original 640×480 view, stretched to the window.
-- The window opens maximised, except with `--classic` or `--fullscreen`.
+- The window opens maximised, except with `--classic` or in fullscreen (`--fullscreen`, or left in fullscreen last time).
 - Windows: the process declares per-monitor DPI awareness (`permonitorv2`), so the system does not re-stretch the window at 125% or 150%.
 
 ---
@@ -479,6 +524,11 @@ The original draws flat sprites under a fixed light. With this option the world 
 - **L** switches the lamp on or off in play, the same setting as the option (saved); Ctrl+L stays the cheat. On the controller, the FLASHLIGHT action sends L; it is on **Select** by default (LT sets off the detpacs). Without the 3D lighting, L does nothing, as in the original.
 - Ceiling lights (CEILING LIGHTS / PLAFONNIERS option, on by default): the original draws no ceiling, and its rooms have only the light painted in their sprites. Lamps placed by hand under each room's ceiling, a plan per mission (editable JSON next to the executable: `ceiling_lights/mapNNN.json` for the lamps, `ceiling_lights/kinds.json` for their kinds' colour, strength, reach and how much they lower the ambient light; read at start-up, a mod's own `ceiling_lights/` first; tools/lights/README.md), few and strong (some 1150 units apart, far reaching), light the floor in wide pools and the walls near them, and make crates, desks, machines and people cast long, dark shadows; round them the ambient light is much lower, so that the room is lit by its lamps. They are not drawn: the ceiling is not. Warm white in offices and quarters, cold white tubes in labs, corridors and machine rooms, orange sodium in stores and docks. Closets and recesses, the outside and the rooms that a radioactive pool already lights get none. So far: missions 1 to 15, their variant maps included.
 - The rest of the scene keeps most of its light (AMBIENT LIGHT / LUMIERE AMBIANTE option, 85 % of its light by default), so the game stays readable. Lower, the lamps stand out more; 100 does not darken the scene at all.
+
+**Quality and performance** (LIGHTING QUALITY / QUALITE ECLAIRAGE option, No Remorse issue #35)
+- MEDIUM is the lighting as described here. LOW is for old GPUs: the shadows are found once for each 2 x 2 block of pixels, then spread over the pixels of the same surface (the lighting itself stays per pixel, bumps included), the soft shadows with 4 points of the source instead of 12, the smoke sampled at 4 points along each view ray instead of 8 with two octaves of noise instead of three. HIGH spends more: 24 points for the soft shadows (smoother penumbrae, no grain), the lamps get a small round source so that their shadows soften with distance too, the smoke is sampled at 16 points with a fourth octave of finer detail, and the steam is lit at each point instead of at its centre.
+- On the acid lake of mission 7 at 640 x 480 (RTX 4080), the GPU shades a frame in about 0.7 ms at LOW, 1.8 ms at MEDIUM, 2.7 ms at HIGH. On the processor (no OpenGL 3.3), LOW and HIGH change the points and the smoke, not the resolution of the shadows.
+- **F11** in play (or `--perf` at start) shows where a frame's time goes, in the top left corner, averaged over half a second: frames per second and the worst frame; the game's update (GAME), the world drawn (DRAW), the lighting (LIGHT) and the picture shown (SHOW, which includes the wait for the screen's refresh when vsync is on); then the lighting step by step: the world's pixels recorded (CAPTURE), the lights, occluders and smoke found (GATHER), the frame and its tiles' lists built for the GPU (PREPARE) or the shading on the processor (PROCESSOR), the GPU's part (SEND the data, SHADE, READ the picture back), what it had to light (LIGHTS, BOXES, PUFFS, TILE: the most lights a 32 x 32 tile has), the view's size, the quality and the GPU. A screenshot of it says what to make faster.
 
 **Shadows**
 - Item boxes cast shadows, cut by their sprites: railings, grids and bodies cast their outline; the liquids' glow, spread over their surface, casts soft ones. A light is never shadowed by the item that gives it, except a muzzle flash, whose shooter casts its shadow; lasers, electrified floors and flat items (floors, grates, mats) cast none.
@@ -602,6 +652,30 @@ The glass walls and dividers (classes GLASS_EW 0x27B, GLASS_NS 0x2F3, GLDIV_EW 0
 - The piles stay the game's own items: once a pile's pieces have all come to rest, the pile moves to their middle, and that is what a saved game keeps. The pieces are not saved: after a load or a map change, or with the option switched off, the piles show again where they stand.
 - At most 4000 pieces; past that the piles at rest longest show as piles again.
 - Only the piles' moves change the world. The pieces use their own numbers, never the game's random generators, and follow the game's clock.
+
+---
+
+## 7g. Laser sight
+
+**Option:** LASER SIGHT / VISEUR LASER (`lasersight`), EFFECTS page, off by default; LASER COLOUR / COULEUR LASER (`lasercolor`, `red` or `green`, red by default)
+**Files:** `src/engine/world/laser_sight.*`, `src/game/game.cpp` (`render_laser`)
+
+The original shows only the crosshair and, with target designation, a marker. With this option a laser beam leaves the weapon and shows where the next shot goes. Nothing changes in the game: the shots go where they went.
+
+**Where it points**
+- In the aiming mode only, for the controlled NPC (a robot taken over too), from the muzzle of its shot (the first firing frame of its shot action in its direction, as `Item::I_fireDistance` takes it).
+- On the target the shot would take (`find_target` in the NPC's direction, 16 directions when its last action has them, as `Item::I_fireWeapon`; with **PRECISE AIM**, only one it can reach), at the point the shot aims at on it (`aim_point`).
+- Without a target, towards the crosshair at the muzzle's height, as the shot then flies, up to the first thing in the way within 0x400 (a sweep with the shot's shape); a dot shows there. Nothing in the way: the beam fades out.
+
+**Look**
+- Its end follows a spring: turning, it slides; when a target comes into the shot's direction it swings onto it with a little overshoot (the lock) and a flash along the beam, its dot on the target. No ring round the target: it read as a second crosshair. All of it is kept faint.
+- Clear air: only a faint line, about an eighth of its full strength, as through a little haze.
+- Volumetric smoke (3D lighting with VOLUMETRIC SMOKE): along the beam, the smoke's density is taken as the lighting draws it (each puff's shape times its noise); the beam shines there as much as the smoke is thick (1 − e^(−400 σ)), its core white-hot, its glow wider, and it dyes the smoke round it its colour. Motes twinkle in it.
+- The dot on what it meets; with the 3D lighting it lights round it.
+- Green: the same, with red and green swapped.
+- It is drawn in true colour over the scene (lit or not), under the status bar, the windows and the cursor; scenery in front of the beam does not hide it.
+- It replaces the crosshair and the target designation marker (the red circle on the target): they are not drawn while the beam shows (issue #46). They stay placed: a shot without a target still flies towards the crosshair.
+- Command line, with `--png`: `--laser` / `--laser-green` switch it on, `--turn N` holds an arrow for the last |N| frames, `--load FILE` loads a saved game file.
 
 ---
 
@@ -738,7 +812,8 @@ The original keypad (door and chest codes) only works with the mouse or the numb
 ## 11. Window, fullscreen, mouse and picture
 
 - **Alt+Enter**, at any time: switches between window and desktop fullscreen. The key is not passed to the game.
-- `--fullscreen` starts in fullscreen.
+- The choice is remembered: Alt+Enter writes `fullscreen=true` in `CRUSADER.CFG` (and removes it when back in a window), and the next start opens the same way.
+- `--fullscreen` starts in fullscreen, without changing the remembered choice.
 - The window is resizable. Title: "Crusader: No Remorse — DECOMP". The game has its own icon (`src/game/res/crusader.ico`, a Windows resource).
 - The system cursor is hidden, because the game draws its own.
 - In play, SDL relative mouse mode replaces the original's re-centring of the pointer at (320, 200): same movement, without moving the system pointer. When a menu opens, the system pointer is put back on the game's cursor.
@@ -871,6 +946,7 @@ The original reads much of its data from the CD and needs it in the drive. The p
   - `--size WxH`, `--scroll DX DY`, `--walk`, `--fire`, `--use ID`;
   - `--menu`, `--menu-load`, `--menu-credits`, `--menu-options`, `--menu-gamepad`, `--menu-new`, `--movie NAME`, `--movie-overlay NAME`;
   - `--debug-title`: diagnostics in the window title (FPS, processes, missing intrinsics…).
+  - `--perf`: the performance overlay from the start (F11 in play; section 7d).
   - `--offline`: no update notice nor news for this run; `--check-online`: fetches them, prints what the menu would show and exits; `--online-from DIR` (with `--online-ask`, `--menu-news`): reads `DIR/release.json` and `DIR/news.json` instead of the network (section 12c). `--port-version V`: the program believes it is version V (to test the update notice and the install with `--online-from`, whose DIR then also holds the release's archive and `SHA256SUMS`, found by name); `--install-update DIR`: installs the latest release from the network into the folder DIR, prints the steps and exits.
 - Bundled tools: `shapeview`, `mapview` (shape and map viewers), `shapedump`, `sortcheck`, `ucsmoke` (runs the scripts of every map and reports missing intrinsics), `useprobe`, `diffcheck` (runs the original routines in an emulator and compares them with the port).
 
@@ -912,6 +988,7 @@ The original reads much of its data from the CD and needs it in the drive. The p
 | `volumetricsmoke` | true | `false` |
 | `flashlight` | true; a fresh install: false | always |
 | `ambientlight` | 85, clamped to 0..100 | ≠ 85 |
+| `lightingquality` | `medium` (`low`, `medium`, `high`; anything else medium) | ≠ medium |
 | `language` | empty (AUTO) | a language folder is picked: its id (`fr`, `en`, `pt-br`...) |
 | `checkupdates` | none (the main menu asks) | answered: `true` or `false` (section 12c) |
 | `newsseen` | empty | the ids of the news read (hex, comma separated, the last 64) |
@@ -920,6 +997,7 @@ The original reads much of its data from the CD and needs it in the drive. The p
 | `padmap` | see section 2.4 | controller config ≠ default. 24 comma-separated action numbers; `-1` = default role; values clamped |
 | `padaim` | 3, clamped to 1..5 | same |
 | `paddeadzone` | 2, clamped to 0..4 | same |
+| `keymap` | the original keys (section 2b) | keyboard and mouse bindings ≠ default. 26 comma-separated inputs, in the screen's order: a key's set 1 scancode (+ 128 for an E0 key), 256 + n for mouse button n, 0 for none; other values give 0 |
 
 The old `padbuttons` key, from an earlier format, is removed on write.
 

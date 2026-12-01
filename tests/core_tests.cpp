@@ -93,6 +93,21 @@ void check_config() {
     check(!GameConfig::parse(saving.text()).autosave && saving.text().find("autosave=false") != std::string::npos,
           "config autosave off round trip");
 
+    // "fullscreen" (port addition, issue #40): off by default and not written,
+    // written once Alt+Enter turned it on, erased when turned off; alone it
+    // does not count as the enhancements' keys (a fresh install's defaults).
+    {
+        GameConfig screen = GameConfig::parse("irq=7\r\n");
+        check(!screen.fullscreen && screen.text().find("fullscreen") == std::string::npos, "config fullscreen default off, not written");
+        screen.fullscreen = true;
+        const GameConfig back = GameConfig::parse(screen.text());
+        check(back.fullscreen && screen.text().find("fullscreen=true") != std::string::npos, "config fullscreen round trip");
+        screen.fullscreen = false;
+        check(screen.text().find("fullscreen") == std::string::npos, "config fullscreen erased when off");
+        const GameConfig only = GameConfig::parse("fullscreen=true\r\n");
+        check(only.fullscreen && only.smooth_scaling, "config fullscreen alone keeps the fresh install defaults");
+    }
+
     // "smoothscaling" (port addition): on for a fresh install, off in a file
     // the port wrote without it (it was written only when set), written either way.
     check(GameConfig::parse("irq=7\r\n").smooth_scaling && GameConfig::parse("smoothscaling=true\r\n").smooth_scaling &&
@@ -137,6 +152,22 @@ void check_config() {
                   GameConfig::parse(ambient.text()).ambient_light == 40,
               "config ambientlight round trip");
         check(GameConfig::parse("ambientlight=150\r\n").ambient_light == 100, "config ambientlight clamped");
+    }
+    // "lightingquality" (port addition, issue #35): medium by default, written
+    // only when changed, low / high read back, anything else medium.
+    {
+        GameConfig quality = GameConfig::parse("irq=7\r\n");
+        check(quality.lighting_quality == 1 && quality.text().find("lightingquality") == std::string::npos,
+              "config lightingquality default medium");
+        quality.lighting_quality = 0;
+        check(quality.text().find("lightingquality=low") != std::string::npos &&
+                  GameConfig::parse(quality.text()).lighting_quality == 0,
+              "config lightingquality low round trip");
+        quality.lighting_quality = 2;
+        check(quality.text().find("lightingquality=high") != std::string::npos &&
+                  GameConfig::parse(quality.text()).lighting_quality == 2,
+              "config lightingquality high round trip");
+        check(GameConfig::parse("lightingquality=ultra\r\n").lighting_quality == 1, "config lightingquality unknown");
     }
     // By default the controller's left trigger sets off the detpacs (B, issue #44)
     // and Select switches the lamp (L).
@@ -200,6 +231,23 @@ void check_config() {
     GameConfig precise_off = GameConfig::parse(precise.text());
     precise_off.precise_aim = false;
     check(precise_off.text().find("preciseaim") == std::string::npos, "config preciseaim off erased");
+
+    // "lasersight" (port addition): off by default, written only when set.
+    GameConfig laser = GameConfig::parse("irq=7\r\n");
+    check(!laser.laser_sight && laser.text().find("lasersight") == std::string::npos,
+          "config lasersight default off, not written");
+    laser.laser_sight = true;
+    check(GameConfig::parse(laser.text()).laser_sight && laser.text().find("lasersight=true") != std::string::npos,
+          "config lasersight on round trip");
+    GameConfig laser_off = GameConfig::parse(laser.text());
+    laser_off.laser_sight = false;
+    check(laser_off.text().find("lasersight") == std::string::npos, "config lasersight off erased");
+    // "lasercolor" (port addition): red by default, written only when green.
+    check(laser.laser_colour == 0 && laser.text().find("lasercolor") == std::string::npos,
+          "config lasercolor default red, not written");
+    laser.laser_colour = 1;
+    check(GameConfig::parse(laser.text()).laser_colour == 1 && laser.text().find("lasercolor=green") != std::string::npos,
+          "config lasercolor green round trip");
 
     // "remainsloot" (port addition, a cheat): on for a fresh install, off in a
     // file the port wrote without it, written either way.
@@ -265,6 +313,36 @@ void check_config() {
     check(GameConfig::parse(dc.text()).pad.buttons == dir.buttons, "config pad direction round trip");
     p.pad = PadSettings{};
     check(p.text().find("pad") == std::string::npos, "config pad erased when back to defaults");
+
+    // Keyboard and mouse bindings (issue #34): the original keys by default,
+    // the combinations on nothing; not written until changed.
+    const KeySettings keys;
+    check(keys.inputs[kKeyFire] == 0x39 && keys.inputs[kKeyForward] == 0xC8 && keys.inputs[kKeyCtrl] == 0x1D &&
+              keys.inputs[kKeyRollLeft] == kInputNone && keys.action_of(0x11) == kKeyNextWeapon,
+          "keys defaults");
+    check(modifier_action(kKeyActions[kKeyRollLeft].modifier) == kKeyCtrl &&
+              plain_action(kKeyActions[kKeyRollLeft].scancode, kKeyActions[kKeyRollLeft].extended) == kKeyTurnLeft,
+          "keys combination parts");
+    check(p.text().find("keymap") == std::string::npos, "config keys defaults not written");
+    // WASD: W (next weapon) and S (select) move to the walk, their actions lose them.
+    p.keys.assign(kKeyForward, 0x11);
+    p.keys.assign(kKeyBackward, 0x1F);
+    p.keys.assign(kKeyFire, kInputMouse + 3);
+    check(p.keys.action_of(0x11) == kKeyForward && p.keys.inputs[kKeyNextWeapon] == kInputNone &&
+              p.keys.inputs[kKeySelect] == kInputNone && p.keys.action_of(0x39) < 0,
+          "keys assign moves the input");
+    const GameConfig kq = GameConfig::parse(p.text());
+    check(kq.keys.inputs == p.keys.inputs, "config keys round trip");
+    const GameConfig kbad = GameConfig::parse("keymap=17,999,-4,x\r\n");
+    check(kbad.keys.inputs[0] == 17 && kbad.keys.inputs[1] == kInputNone && kbad.keys.inputs[2] == kInputNone &&
+              kbad.keys.inputs[3] == kInputNone && kbad.keys.inputs[4] == KeySettings{}.inputs[4],
+          "config keys invalid inputs dropped, short list keeps defaults");
+    p.keys = KeySettings{};
+    check(p.text().find("keymap") == std::string::npos, "config keys erased when back to defaults");
+    check(input_label(0x11) == "W" && input_label(0x39) == "SPACE" && input_label(0xCB) == "LEFT ARROW" &&
+              input_label(0x4B) == "KEYPAD 4" && input_label(0x3C) == "F2" && input_label(kInputMouse + 2) == "RIGHT MOUSE BUTTON" &&
+              input_label(kInputNone) == "NONE",
+          "key names");
 }
 
 // A minimal ISO 9660 image: root with A.TXT;1 and a directory D holding B.BIN;1.

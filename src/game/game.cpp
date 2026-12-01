@@ -170,6 +170,8 @@ public:
     void update(std::uint32_t ticks) override { s_.update(ticks); }
     bool waiting_for_pad() const override { return s_.waiting_for_pad(); }
     void pad_button(int button) override { s_.pad_button(button); }
+    bool waiting_for_key() const override { return s_.waiting_for_key(); }
+    void key_input(int input) override { s_.key_input(input); }
     bool closed() const override { return s_.closed(); }
 
 private:
@@ -616,6 +618,18 @@ void Game::pad_button(int button) {
     else if (screen_) screen_->pad_button(button);
 }
 
+// @orig none: the keyboard screen's "press a key" (issue #34)
+bool Game::waiting_for_key() const {
+    if (menu_) return menu_->waiting_for_key();
+    return screen_ && screen_->waiting_for_key();
+}
+
+// @orig none
+void Game::key_input(int input) {
+    if (menu_) menu_->key_input(input);
+    else if (screen_) screen_->key_input(input);
+}
+
 void Game::key(std::uint8_t scancode, bool extended, bool pressed, std::uint16_t flags, std::uint8_t ascii) {
     keyboard_.key(scancode, extended, pressed, flags, ascii, kernel_->ticks());
 }
@@ -668,6 +682,9 @@ void Game::load_save_file(const std::filesystem::path& path) {
     if (!player) throw std::runtime_error("saved game without the player (item 1)");
     // 1058:02F1 ends by setting the BA-40's ammo type from the difficulty read.
     dtable::set_difficulty(world_->state.difficulty);
+    // Saves whose cell chains were cut (issue #45) keep items out of every
+    // chain, maybe from an earlier map; they are dropped.
+    world_->forget_unreachable_items();
     // Saves made by the port before World::destroy emptied equipment slots
     // keep the ids of spent clips in them (SEB22: four of the five ammunition
     // slots, so Weasel refused the GL-303 clips). The original never leaves
@@ -1201,6 +1218,14 @@ void Game::update(std::uint32_t elapsed_us) {
         if (!start_no_limit(difficulty)) open_menu(menu_no_game_);
     }
     autosave_icon_us_ -= std::min(autosave_icon_us_, elapsed_us);
+    // Port addition: the laser sight follows the aim, in the game only.
+    {
+        std::optional<LaserAim> laser;
+        if (config_.laser_sight && world_ && !modal() && !movie_ && !sprites_suspended_)
+            laser = laser_aim(*world_, anims_);
+        laser_sight_.set_green(config_.laser_colour == 1);
+        laser_sight_.update(laser, elapsed_us / 1e6);
+    }
     if (movie_) {
         // The game is frozen while the movie plays (the original plays it
         // inside the intrinsic).
@@ -1421,6 +1446,19 @@ void Game::save_config() {
     if (world_) world_->state.frameskip = config_.frameskip;
     // Port addition: the online check, once the player agreed to it.
     if (online_fetch_ && config_.check_updates == 1) start_online_check();
+    if (config_file_.empty()) return;
+    try {
+        config_.save(config_file_);
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "%s\n", e.what());
+    }
+}
+
+// @orig none: port addition, the window mode kept in CRUSADER.CFG (issue #40).
+// Writes the file alone: save_config would also start the online check.
+void Game::remember_fullscreen(bool on) {
+    if (config_.fullscreen == on) return;
+    config_.fullscreen = on;
     if (config_file_.empty()) return;
     try {
         config_.save(config_file_);
@@ -2299,10 +2337,12 @@ namespace {
 // The game's lighting: the scene stays readable (ambient), lamps, screens,
 // flashes, explosions and the Silencer's lamp light it; the smoke as chosen
 // (GameConfig::volumetric_smoke); the ambient light as chosen
-// (GameConfig::ambient_light, percent).
+// (GameConfig::ambient_light, percent), at the quality chosen
+// (GameConfig::lighting_quality).
 // @orig none: port lighting
 LightingOptions lighting_options(const GameConfig& config) {
     LightingOptions o;
+    o.quality = static_cast<LightingQuality>(std::clamp(config.lighting_quality, 0, 2));
     o.ambient = std::clamp(config.ambient_light, 0, 100) / 100.0f;
     o.smoke = config.volumetric_smoke;
     o.player_lamp = config.flashlight;
@@ -2327,6 +2367,19 @@ bool Game::render_lit(const Surface8& screen, std::vector<std::uint32_t>& argb) 
     const LightingOptions options = lighting_options(config_);
     // Port addition: lamps under the rooms' ceilings (GameConfig::ceiling_lights).
     if (config_.ceiling_lights) add_ceiling_lights(ceiling_lights(world_->current_map()), options.ambient, extra);
+    // Port addition: the laser sight's dot lights what is round it.
+    if (config_.laser_sight) {
+        if (const auto dot = laser_sight_.dot()) {
+            PointLight l;
+            l.pos = {static_cast<float>(dot->x * 2), static_cast<float>(dot->y * 2),
+                     static_cast<float>(dot->z * kLightZScale)};
+            const auto k = static_cast<float>(dot->strength);
+            l.color = laser_sight_.green() ? Vec3{0.10f * k, 2.0f * k, 0.06f * k} : Vec3{2.0f * k, 0.10f * k, 0.06f * k};
+            l.radius = 150;
+            l.owner = dot->on;
+            extra.push_back(l);
+        }
+    }
     return lighting_->shade(*world_, screen, palette(), options, std::move(extra), argb.data());
 }
 
@@ -2411,6 +2464,58 @@ void Game::draw_movie_filling(Surface8& screen) const {
     for (int y = 0; y < strip.height && y0 + y < height; ++y) std::copy_n(strip.row(y), width, screen.row(y0 + y));
 }
 
+// @orig none: port addition (laser sight)
+bool Game::render_laser(const Surface8& screen, std::vector<std::uint32_t>& argb, bool lit) {
+    if (!config_.laser_sight || !world_ || !laser_sight_.visible() || laser_world_layer_.size() != screen.pixels.size())
+        return false;
+    if (!lit) {
+        const Palette& pal = palette();
+        argb.resize(screen.pixels.size());
+        for (std::size_t i = 0; i < screen.pixels.size(); ++i) {
+            const Rgb& c = pal.colors[screen.pixels[i]];
+            argb[i] = 0xFF000000u | std::uint32_t{c.r} << 16 | std::uint32_t{c.g} << 8 | c.b;
+        }
+    }
+    // The volumetric smoke the lighting just showed, where the beam crosses it
+    // (WorldLighting::smoke_over's density: the puff's shape times its noise).
+    LaserSight::SmokeAt smoke;
+    std::vector<PuffState> crossed;
+    if (lit && lighting_ && config_.volumetric_smoke) {
+        const LaserSight::V3 &a = laser_sight_.from(), &b = laser_sight_.to();
+        const Vec3 la{float(a.x * 2), float(a.y * 2), float(a.z * kLightZScale)};
+        const Vec3 lb{float(b.x * 2), float(b.y * 2), float(b.z * kLightZScale)};
+        const Vec3 ab{lb.x - la.x, lb.y - la.y, lb.z - la.z};
+        const float ab2 = std::max(1.0f, ab.x * ab.x + ab.y * ab.y + ab.z * ab.z);
+        for (const PuffState& puff : lighting_->puffs_shown()) {
+            const Vec3 ac{puff.centre.x - la.x, puff.centre.y - la.y, puff.centre.z - la.z};
+            const float t = std::clamp((ac.x * ab.x + ac.y * ab.y + ac.z * ab.z) / ab2, 0.0f, 1.0f);
+            const float ex = ac.x - ab.x * t, ey = ac.y - ab.y * t, ez = ac.z - ab.z * t;
+            if (ex * ex + ey * ey + ez * ez < puff.radius * puff.radius) crossed.push_back(puff);
+        }
+        if (!crossed.empty()) {
+            smoke = [&crossed](double x, double y, double z) {
+                const Vec3 p{float(x * 2), float(y * 2), float(z * kLightZScale)};
+                double sigma = 0;
+                for (const PuffState& puff : crossed) {
+                    const float dx = p.x - puff.centre.x, dy = p.y - puff.centre.y, dz = p.z - puff.centre.z;
+                    const float dist = std::sqrt(dx * dx + dy * dy + dz * dz) / puff.radius;
+                    if (dist >= 1) continue;
+                    const float u = std::clamp((dist - 0.35f) / 0.65f, 0.0f, 1.0f);
+                    const float shape = 1 - u * u * (3 - 2 * u);
+                    const float noise = std::clamp(
+                        (smoke_noise(p, puff.seed, puff.time, puff.feature) - 0.3f) * 1.8f, 0.0f, 1.0f);
+                    sigma += puff.density * shape * noise;
+                }
+                return sigma;
+            };
+        }
+    }
+    const GameState& s = world_->state;
+    laser_sight_.draw(argb.data(), screen.width, screen.height, s.view_left, s.view_top, laser_world_layer_.data(),
+                      screen.pixels.data(), smoke);
+    return true;
+}
+
 // @orig 1188:19C1
 void Game::render(Surface8& screen, RenderStats* stats) {
     // Port addition: with a depth attached (stereoscopic 3D), all is at the
@@ -2448,6 +2553,7 @@ void Game::render(Surface8& screen, RenderStats* stats) {
         return;
     }
     if (lighting_) lighting_->forget();
+    laser_world_layer_.clear();
     // A screen larger than 640 x 480 (native resolution) shows more of the
     // scene around the camera; everything else stays 640 x 480, centred.
     const bool large = screen.width >= kScreenWidth && screen.height >= kScreenHeight &&
@@ -2600,10 +2706,17 @@ void Game::render_view(Surface8& screen, RenderStats* stats, bool keep_view) {
     }
     fire_smoke_tick_ = kernel_->ticks();
     // SPMGR.C: the screen sprites (aiming mode), over the scene, unless
-    // suspended in the menu mode (DS:2D8F).
+    // suspended in the menu mode (DS:2D8F). Port addition (issue #46): the
+    // laser sight replaces the crosshair and the target marker, not drawn
+    // while it shows (its beam locks on the target itself); they stay
+    // placed, the shots aim at the crosshair.
+    const bool laser_only = config_.laser_sight && laser_sight_.visible();
+    const ScreenSprite* hidden_crosshair =
+        laser_only ? world_->state.screen_sprites.get(world_->state.aim.crosshair) : nullptr;
+    const ScreenSprite* hidden_marker = laser_only ? world_->state.screen_sprites.get(world_->state.aim.marker) : nullptr;
     for (const ScreenSprite& sprite : world_->state.screen_sprites.all()) {
         if (sprites_suspended_) break;
-        if (sprite.shape == 0) continue;
+        if (sprite.shape == 0 || &sprite == hidden_crosshair || &sprite == hidden_marker) continue;
         const Shape* shape = shapes_.get(sprite.shape);
         if (!shape || sprite.frame >= shape->frames().size()) continue;
         shape->frames()[sprite.frame].draw(screen, ((sprite.x - sprite.y) >> 1) - s.view_left,
@@ -2621,6 +2734,8 @@ void Game::render_view(Surface8& screen, RenderStats* stats, bool keep_view) {
             frame->frames()[0].draw(screen, ((cx - cy) >> 1) - s.view_left, ((cx + cy) >> 2) - cz - s.view_top);
         }
     }
+    // Port addition: the picture the laser sight goes over.
+    if (config_.laser_sight && laser_sight_.visible() && !keep_view) laser_world_layer_ = screen.pixels;
     // The status bar is laid out for 640 pixels: centred at the bottom.
     if (status_bar_drawn_) {
         draw_window_in_place(screen, ui_x_, screen.height - kScreenHeight,

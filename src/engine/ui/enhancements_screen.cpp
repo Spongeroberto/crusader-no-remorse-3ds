@@ -10,7 +10,7 @@ namespace crusader {
 
 namespace {
 
-// At most 9 rows a page.
+// At most 11 rows a page.
 constexpr int kPanelX0 = 100, kPanelY0 = 34, kPanelX1 = 539, kPanelY1 = 465;
 constexpr int kTitleY = 66, kIconSize = 14, kIconGap = 8;
 constexpr int kRowX0 = 130, kRowX1 = 509, kRowY0 = 90, kRowStep = 26, kRowHeight = 24;
@@ -78,14 +78,21 @@ constexpr Entry kMainEntriesNoRegret[] = {Entry::Controls, Entry::Display, Entry
                                           Entry::Game,     Entry::Cheats, Entry::NoRegret,  Entry::Back};
 constexpr Entry kMainEntries[] = {Entry::Controls, Entry::Display, Entry::Effects,
                                   Entry::Game,     Entry::Cheats,  Entry::Back};
-constexpr Entry kControlsEntries[] = {Entry::Pad,        Entry::Directional, Entry::Aim,
+constexpr Entry kControlsEntries[] = {Entry::Keyboard,   Entry::Pad,         Entry::Directional, Entry::Aim,
                                       Entry::Draw,       Entry::PreciseAim,  Entry::Run,
                                       Entry::Vibration,  Entry::VibrationIntensity, Entry::Back};
-constexpr Entry kDisplayEntries[] = {Entry::Native,   Entry::Zoom,  Entry::Smooth,     Entry::Follow, Entry::Lighting,
-                                     Entry::Smoke,    Entry::Flashlight, Entry::CeilingLights, Entry::Ambient,
-                                     Entry::Back};
+constexpr Entry kDisplayEntries[] = {Entry::Native,     Entry::Zoom,          Entry::Smooth,  Entry::Follow,
+                                     Entry::Lighting,   Entry::LightingQuality, Entry::Smoke, Entry::Flashlight,
+                                     Entry::CeilingLights, Entry::Ambient,    Entry::Back};
+
+// The lighting quality's names (GameConfig::lighting_quality).
+// @orig none: port-only enhancements window
+std::string quality_label(int quality) {
+    return quality <= 0 ? tr("LOW") : quality >= 2 ? tr("HIGH") : tr("MEDIUM");
+}
 constexpr Entry kEffectsEntries[] = {Entry::Impact,      Entry::Blood,       Entry::Casings,
-                                     Entry::BarrelLeaks, Entry::GlassDebris, Entry::Back};
+                                     Entry::BarrelLeaks, Entry::GlassDebris, Entry::LaserSight,
+                                     Entry::LaserColour,                                     Entry::Back};
 constexpr Entry kGameEntries[] = {Entry::Autosave, Entry::FixBugs, Entry::Language, Entry::Online, Entry::Back};
 constexpr Entry kCheatsEntries[] = {Entry::RemainsLoot, Entry::Back};
 constexpr Entry kNoRegretEntries[] = {Entry::FrontRoll, Entry::CrouchedSteps, Entry::Back};
@@ -101,6 +108,7 @@ std::string button_label(Entry entry) {
     case Entry::Game: return tr("GAME");
     case Entry::Cheats: return tr("CHEATS");
     case Entry::NoRegret: return tr("NO REGRET");
+    case Entry::Keyboard: return tr("KEYBOARD AND MOUSE");
     case Entry::Pad: return tr("CONTROLLER");
     case Entry::Back: return tr("BACK");
     default: return {};
@@ -144,9 +152,11 @@ std::span<const EnhancementsScreen::Entry> EnhancementsScreen::entries() const {
 // @orig none: port-only enhancements window
 bool EnhancementsScreen::inactive(Entry entry) const {
     // The 3D lighting's own options: without it, nothing of them is drawn.
-    return (entry == Entry::Smoke || entry == Entry::Flashlight || entry == Entry::CeilingLights ||
-            entry == Entry::Ambient) &&
-           !config_->lighting;
+    return (entry == Entry::LightingQuality || entry == Entry::Smoke || entry == Entry::Flashlight ||
+            entry == Entry::CeilingLights || entry == Entry::Ambient) &&
+               !config_->lighting ||
+           // The laser sight's colour, without it.
+           (entry == Entry::LaserColour && !config_->laser_sight);
 }
 
 // @orig none: port-only enhancements window
@@ -166,6 +176,10 @@ EnhancementsScreen::Rect EnhancementsScreen::row_rect(int row) const {
 void EnhancementsScreen::draw(Surface8& screen) const {
     if (pad_) {
         pad_->draw(screen);
+        return;
+    }
+    if (keys_) {
+        keys_->draw(screen);
         return;
     }
     screen.clear(0);
@@ -256,6 +270,10 @@ void EnhancementsScreen::draw(Surface8& screen) const {
             name = tr("3D LIGHTING");
             on = config_->lighting;
             break;
+        case Entry::LightingQuality:
+            name = tr("LIGHTING QUALITY");
+            value = quality_label(config_->lighting_quality);
+            break;
         case Entry::Smoke:
             name = tr("VOLUMETRIC SMOKE");
             on = config_->volumetric_smoke;
@@ -292,6 +310,14 @@ void EnhancementsScreen::draw(Surface8& screen) const {
         case Entry::GlassDebris:
             name = tr("GLASS DEBRIS");
             on = config_->glass_debris;
+            break;
+        case Entry::LaserSight:
+            name = tr("LASER SIGHT");
+            on = config_->laser_sight;
+            break;
+        case Entry::LaserColour:
+            name = tr("LASER COLOUR");
+            value = config_->laser_colour == 1 ? tr("GREEN") : tr("RED");
             break;
         case Entry::Autosave:
             name = tr("AUTOSAVE");
@@ -382,6 +408,7 @@ void EnhancementsScreen::activate(int row) {
     case Entry::Game:
     case Entry::Cheats:
     case Entry::NoRegret: open(page_of(list[static_cast<std::size_t>(row)])); break;
+    case Entry::Keyboard: keys_ = std::make_unique<KeyboardScreen>(*fonts_, *config_, keys_focus_); break;
     case Entry::Pad: pad_ = std::make_unique<GamepadScreen>(*fonts_, *config_, *pad_focus_); break;
     case Entry::Directional: config_->directional_move = !config_->directional_move; break;
     case Entry::Aim: config_->directional_aim = !config_->directional_aim; break;
@@ -400,6 +427,7 @@ void EnhancementsScreen::activate(int row) {
     case Entry::Smooth: config_->smooth_scaling = !config_->smooth_scaling; break;
     case Entry::Follow: config_->follow_player = !config_->follow_player; break;
     case Entry::Lighting: config_->lighting = !config_->lighting; break;
+    case Entry::LightingQuality: config_->lighting_quality = (std::clamp(config_->lighting_quality, 0, 2) + 1) % 3; break;
     case Entry::Smoke: config_->volumetric_smoke = !config_->volumetric_smoke; break;
     case Entry::Flashlight: config_->flashlight = !config_->flashlight; break;
     case Entry::CeilingLights: config_->ceiling_lights = !config_->ceiling_lights; break;
@@ -420,6 +448,8 @@ void EnhancementsScreen::activate(int row) {
     case Entry::Casings: config_->casings = !config_->casings; break;
     case Entry::BarrelLeaks: config_->barrel_leaks = !config_->barrel_leaks; break;
     case Entry::GlassDebris: config_->glass_debris = !config_->glass_debris; break;
+    case Entry::LaserSight: config_->laser_sight = !config_->laser_sight; break;
+    case Entry::LaserColour: config_->laser_colour = config_->laser_colour == 1 ? 0 : 1; break;
     case Entry::Autosave: config_->autosave = !config_->autosave; break;
     case Entry::RemainsLoot: config_->remains_loot = !config_->remains_loot; break;
     case Entry::FrontRoll: config_->front_roll = !config_->front_roll; break;
@@ -446,9 +476,16 @@ void EnhancementsScreen::key(std::uint16_t code) {
         if (pad_->closed()) pad_.reset();
         return;
     }
+    if (keys_) {
+        keys_->key(code);
+        if (keys_->closed()) keys_.reset();
+        return;
+    }
     if (closed_) return;
     const bool on_intensity = row_of(Entry::VibrationIntensity) == focus_;
     const bool on_ambient = row_of(Entry::Ambient) == focus_ && !inactive(Entry::Ambient);
+    const bool on_quality = row_of(Entry::LightingQuality) == focus_ && !inactive(Entry::LightingQuality);
+    const bool on_laser_colour = row_of(Entry::LaserColour) == focus_ && !inactive(Entry::LaserColour);
     switch (code) {
     case gump_key::kEscape: back(); break;
     case gump_key::kEnter: activate(focus_); break;
@@ -459,6 +496,8 @@ void EnhancementsScreen::key(std::uint16_t code) {
             if (vibration_preview_) vibration_preview_();
         }
         if (on_ambient) config_->ambient_light = std::max(config_->ambient_light - 5, 0);
+        if (on_quality) config_->lighting_quality = std::clamp(config_->lighting_quality - 1, 0, 2);
+        if (on_laser_colour) config_->laser_colour = 0;
         break;
     case gump_key::kRight:
     case '6':
@@ -467,6 +506,8 @@ void EnhancementsScreen::key(std::uint16_t code) {
             if (vibration_preview_) vibration_preview_();
         }
         if (on_ambient) config_->ambient_light = std::min(config_->ambient_light + 5, 100);
+        if (on_quality) config_->lighting_quality = std::clamp(config_->lighting_quality + 1, 0, 2);
+        if (on_laser_colour) config_->laser_colour = 1;
         break;
     case gump_key::kUp:
     case '8': focus_ = std::max(focus_ - 1, 0); break;
@@ -483,6 +524,11 @@ void EnhancementsScreen::mouse_down(int x, int y) {
         if (pad_->closed()) pad_.reset();
         return;
     }
+    if (keys_) {
+        keys_->mouse_down(x, y);
+        if (keys_->closed()) keys_.reset();
+        return;
+    }
     if (closed_) return;
     for (int row = 0; row < static_cast<int>(entries().size()); ++row) {
         if (row_rect(row).contains(x, y)) {
@@ -494,6 +540,7 @@ void EnhancementsScreen::mouse_down(int x, int y) {
 
 void EnhancementsScreen::update(std::uint32_t ticks) {
     if (pad_) pad_->update(ticks);
+    if (keys_) keys_->update(ticks);
 }
 
 }  // namespace crusader

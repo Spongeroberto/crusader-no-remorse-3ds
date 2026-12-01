@@ -42,6 +42,7 @@
 #include "core/weapon_overlay.hpp"
 #include "engine/world/barrel_leaks.hpp"
 #include "engine/world/glass_debris.hpp"
+#include "engine/world/laser_sight.hpp"
 #include "engine/world/casings.hpp"
 #include "engine/world/damage_marks.hpp"
 #include "engine/world/lighting.hpp"
@@ -219,6 +220,11 @@ public:
     // world lit in 3D, in `argb` (0xAARRGGBB). False when there is nothing to
     // light (option off, cutscene, menu): show `screen` as it is.
     bool render_lit(const Surface8& screen, std::vector<std::uint32_t>& argb);
+    // Port addition (GameConfig::laser_sight): adds the laser sight to the
+    // true-colour picture `argb` of `screen` (made from `screen` first when
+    // `lit` is false). False when there is nothing to add: show the picture
+    // as it was.
+    bool render_laser(const Surface8& screen, std::vector<std::uint32_t>& argb, bool lit);
     // The GPU that shades the lighting (null: the processor). Kept by the caller.
     void set_lighting_gpu(LightingGpu* gpu);
     // The 3D lighting (null until first switched on), for the tests.
@@ -265,6 +271,11 @@ public:
     // the platform gives with pad_button() instead of sending its key.
     bool waiting_for_pad() const;
     void pad_button(int button);
+    // Keyboard screen (options, issue #34): it waits for a key or a mouse
+    // button to bind, which the platform gives with key_input() (an input of
+    // key_config.hpp) instead of sending it.
+    bool waiting_for_key() const;
+    void key_input(int input);
     // Installs the platform's rumble handler for gameplay events.
     void set_vibration_handler(std::function<void(std::uint16_t, std::uint16_t, std::uint32_t)> handler) {
         vibration_handler_ = std::move(handler);
@@ -391,6 +402,9 @@ public:
     // (the enhancements window stops there).
     void set_view_zoom_limit(int limit_pct) { config_.view_zoom_limit_pct = limit_pct; }
     void set_config_file(std::filesystem::path path) { config_file_ = std::move(path); }
+    // Port addition (issue #40): the window switched to fullscreen or back
+    // (Alt+Enter); CRUSADER.CFG keeps it for the next start.
+    void remember_fullscreen(bool on);
     // The two lines at the bottom of the main menu: the port's version (from
     // the build; empty hides the line) and the version of the game data
     // detected in CRUSADER.EXE ("CRUSADER:  No Remorse Vx.yy"), with its language.
@@ -534,6 +548,10 @@ private:
     Casings casings_;           // port addition (GameConfig::casings)
     BarrelLeaks barrel_leaks_;  // port addition (GameConfig::barrel_leaks)
     GlassDebris glass_debris_;  // port addition (GameConfig::glass_debris)
+    LaserSight laser_sight_;    // port addition (GameConfig::laser_sight)
+    // The view's picture before the status bar, windows and cursor, while the
+    // laser sight shows: the beam goes under them.
+    std::vector<std::uint8_t> laser_world_layer_;
     std::uint32_t fire_smoke_tick_ = 0;  // the fires' smoke is made up to this tick
     // Port addition (GameConfig::lighting), made when first switched on.
     std::unique_ptr<WorldLighting> lighting_;
