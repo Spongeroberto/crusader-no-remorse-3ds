@@ -542,6 +542,10 @@ int main() {
         // it would capture each frame for nothing (a config without the
         // enhancements' keys turns it on, GameConfig::set_fresh_install_defaults).
         game.config().lighting = false;
+        // No toggle run (the fresh install's defaults turn it on): the circle
+        // pad holds Shift exactly while pushed far out (Controls::run), and a
+        // toggle would flip running at each push instead.
+        game.config().toggle_run = false;
         game.set_hold_to_aim(true);        // only R aims: a stopped run does not
         game.set_menu_quit_shown(false);   // HOME closes the game; before the start-up menu
         game.start_up();
