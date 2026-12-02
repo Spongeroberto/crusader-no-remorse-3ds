@@ -599,6 +599,7 @@ int main() {
         // The top screen's picture, each way (the right eye's shifting left
         // out): its time and frames since the last stats line.
         long frame_number = 0;
+        bool gpu_stall_shown = false;
         double picture_us[2] = {0, 0};  // GPU, CPU
         int picture_frames[2] = {0, 0};
         while (aptMainLoop()) {
@@ -653,6 +654,11 @@ int main() {
                 gpu.finish();
                 picture += now_us() - from;
                 GSPGPU_FlushDataCache(gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, nullptr, nullptr), 320 * 240 * 3);
+            }
+            if (gpu.stalled() && !gpu_stall_shown) {
+                // The GPU never finished this frame's picture: CPU from now on.
+                bottom.set_notice("Top screen: GPU stalled, CPU used");
+                gpu_stall_shown = true;
             }
             picture_us[cpu_picture] += picture;
             ++picture_frames[cpu_picture];

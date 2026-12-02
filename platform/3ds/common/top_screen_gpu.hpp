@@ -61,7 +61,9 @@ public:
     }
 
     void fini() {
-        if (c3d_) {
+        // A stalled GPU never empties citro3d's queue, which every call
+        // below waits for: leave it to the system at exit.
+        if (c3d_ && !stalled_) {
             finish();
             if (target_) C3D_RenderTargetDelete(target_);
             if (tex_ok_) C3D_TexDelete(&tex_);
@@ -82,6 +84,9 @@ public:
     }
 
     bool ok() const { return ok_; }
+    // The GPU did not finish a picture in time (finish()): ok() is false from
+    // then on, and the CPU draws the picture.
+    bool stalled() const { return stalled_; }
 
     // The top screen's refreshes since init(), counted by citro3d on GSP's
     // VBlank0 event (C3D_FrameCounter; its frame rate is the default 60, so
@@ -97,6 +102,7 @@ public:
     template <class Row>
     void draw(gfx3dSide_t eye, int w, int h, int step, const Palette& palette, Row row) {
         finish();
+        if (stalled_) return;
         w = std::min(w, kScreenW);
         h = std::min(h, kScreenH);
         std::array<std::array<u8, 3>, 256> bgr;
@@ -115,6 +121,7 @@ public:
         if (w != quad_w_ || h != quad_h_) set_quad(w, h);
 
         C3D_FrameBegin(0);
+        u32* const commands = gpuCmdBuf;  // the frame's commands start at the buffer's start
         // Queued inside a frame, a "sync" transfer does not wait.
         // The vertical flip puts image row y at texture row y / 256 counted
         // as the texture coordinates count it.
@@ -158,19 +165,35 @@ public:
                                     GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) |
                                     GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB8) |
                                     GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO));
-        // Only the command list is flushed: without the flag citro3d flushes
-        // the whole linear heap. The picture and the quad are flushed here.
+        // Without GX_CMDLIST_FLUSH citro3d flushes the whole linear heap
+        // (4 MiB) from the data cache at each frame's end. With it, only the
+        // frame's last command list is flushed, not those split off before
+        // each transfer above (C3D_SyncDisplayTransfer queues them unflushed):
+        // the GPU would read stale commands from memory and hang, on a
+        // console only (an emulator has no cache). So the whole command
+        // buffer is flushed here; the picture and the quad were above.
+        GSPGPU_FlushDataCache(commands, kCommandBytes);
         C3D_FrameEnd(GX_CMDLIST_FLUSH);
         pending_ = true;
     }
 
-    // Waits until the last draw's picture is in its framebuffer.
+    // Waits until the last draw's picture is in its framebuffer. A GPU that
+    // takes longer than kStallUs (a frame takes about 1 ms) has stalled:
+    // the game goes on with the CPU's picture instead of freezing.
     void finish() {
         if (!pending_) return;
         pending_ = false;
         // Beginning a frame waits for the queue; the frame is empty, so
         // ending it runs nothing.
-        C3D_FrameBegin(0);
+        const u64 start = svcGetSystemTick();
+        while (!C3D_FrameBegin(C3D_FRAME_NONBLOCK)) {
+            if (svcGetSystemTick() - start > kStallUs * (SYSCLOCK_ARM11 / 1'000'000)) {
+                stalled_ = true;
+                ok_ = false;
+                return;
+            }
+            svcSleepThread(100'000);
+        }
         C3D_FrameEnd(GX_CMDLIST_FLUSH);
     }
 
@@ -178,6 +201,7 @@ private:
     static constexpr int kScreenW = 400, kScreenH = 240;
     static constexpr int kTexW = 512, kTexH = 256;
     static constexpr std::size_t kCommandBytes = 0x8000;  // a few hundred bytes a frame
+    static constexpr u64 kStallUs = 200'000;
 
     struct Vertex {
         float x, y, u, v;
@@ -202,7 +226,7 @@ private:
         return false;
     }
 
-    bool c3d_ = false, ok_ = false, tex_ok_ = false, pending_ = false;
+    bool c3d_ = false, ok_ = false, tex_ok_ = false, pending_ = false, stalled_ = false;
     DVLB_s* dvlb_ = nullptr;
     shaderProgram_s program_{};
     int u_proj_ = -1;
