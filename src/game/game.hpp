@@ -164,6 +164,17 @@ public:
         if (save_writer_) save_writer_->wait();
     }
 
+    // Port addition (F12, a before / after): the game drawn as the original
+    // draws it, the picture's enhancements (smooth scaling, 3D lighting,
+    // laser sight, impact and blood marks, casings, glass debris) hidden but
+    // kept switched on and running, so that F12 again shows them as they
+    // are. Not saved; the settings (GameConfig) are not changed. The view's
+    // size (native resolution, zoom), the camera and the gameplay
+    // enhancements (controls, precise aim, leaking barrels, fixes...) stay as
+    // they are.
+    void toggle_original_view();
+    bool original_view() const { return original_view_; }
+
     // Port only: where the saved games are read and written (data/SAVEGAME
     // by default); the slot names are read again from there.
     void set_save_dir(const std::filesystem::path& dir);
@@ -524,6 +535,10 @@ private:
     void end_movie();
     void save_config();
     void draw_autosave_icon(Surface8& screen);
+    void draw_view_label(Surface8& screen) const;
+    // The pending autosave waits until no process of `lineage`
+    // (Process::lineage) is left.
+    void wait_for_script_line(std::uint32_t lineage);
 
 
     // Where the data files are read: the language folder picked, the mod
@@ -693,13 +708,17 @@ private:
     HelpScreen::Pictures help_pictures_;
     bool autosave_pending_ = false;    // request_autosave, until the player may act
     std::uint32_t autosave_due_ = 0;   // the kernel tick from which it can run
-    // A line of scripts that must end first (the keypad's, Process::lineage),
-    // waited for until autosave_give_up_ at most.
-    std::uint16_t autosave_lineage_ = 0;
-    std::uint16_t last_lineage_ = 0;
+    // A line of scripts that must end first (the keypad's or the movie's,
+    // Process::lineage), waited for until autosave_give_up_ at most.
+    std::uint32_t autosave_lineage_ = 0;
+    // The line of the script that played the current movie, waited for by
+    // the autosave once it ends.
+    std::uint32_t movie_lineage_ = 0;
     std::uint32_t autosave_give_up_ = 0;
     bool run_toggled_ = false;         // GameConfig::toggle_run: running is switched on
     std::uint32_t autosave_icon_us_ = 0;  // what is left of the floppy disk's display
+    bool original_view_ = false;          // F12: the display enhancements hidden (toggle_original_view)
+    std::uint32_t view_label_us_ = 0;     // what is left of the display of its label
     std::vector<std::uint8_t> floppy_;    // its palette indices (0xFF: transparent), built when first drawn
     int pending_load_ = 0;             // save to load at the next update (1-based)
     int pending_new_game_ = 0;         // difficulty of a new game to start at the next update

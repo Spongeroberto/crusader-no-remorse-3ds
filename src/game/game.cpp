@@ -205,8 +205,9 @@ constexpr std::size_t kSavedGlobals = 0x42;
 // 1 s (kernel ticks, 60 a second) for the scripts to settle.
 constexpr std::uint32_t kAutosaveIconUs = 2'500'000;
 constexpr std::uint32_t kAutosaveDelayTicks = 60;
-// How long the autosave after a keypad waits at most for the scripts the
-// code started (a door slides in half a second): 10 s.
+// How long the autosave after a keypad or a movie waits at most for the
+// scripts the code or the movie's script started (a door slides in half a
+// second), once the player may act: 10 s.
 constexpr std::uint32_t kAutosaveLineageTicks = 600;
 
 // The shapes that DOOR's event 0x21 moves (class 0x0A06, French usecode:
@@ -221,6 +222,9 @@ constexpr std::uint16_t kTriggerDoorShapes[] = {
     0x3F8, 0x3FF, 0x400, 0x415, 0x428, 0x43F, 0x440, 0x46A, 0x46B, 0x46C, 0x4D8, 0x53B, 0x53C, 0x53D,
     0x53E};
 constexpr int kFloppyScale = 2, kFloppyMargin = 8;
+// F12's label (Game::toggle_original_view): 2 s, in the main menu's version font.
+constexpr std::uint32_t kViewLabelUs = 2'000'000;
+constexpr int kViewLabelFont = 7;
 
 std::vector<std::uint8_t> load_damage_table(const std::filesystem::path& file) {
     const auto flex = FlexArchive::open(file);
@@ -415,7 +419,12 @@ void Game::reset_world() {
     register_world_intrinsics(*machine_, *world_, &anims_);
     register_audio_intrinsics(*machine_, *world_);
     register_npc_intrinsics(*machine_, *world_, anims_, &npc_types_);
-    register_movie_intrinsics(*machine_, [this](const std::string& name, MovieKind kind) { play_movie(name, kind); });
+    register_movie_intrinsics(*machine_, [this](const std::string& name, MovieKind kind, UCProcess& caller) {
+        play_movie(name, kind);
+        // Port addition: the autosave after this movie waits for the script
+        // that played it (end_movie).
+        movie_lineage_ = movie_ ? caller.lineage() : 0;
+    });
     // 13E8:00A8 (unnamed in ScummVM): the keyboard queue and the mouse clicks
     // kept by the mouse handler (DS:8A80..8A84) are forgotten.
     machine_->set_intrinsic(0x0D3, [this](UCMachine&, UCProcess&, std::span<const std::uint8_t>) -> std::uint32_t {
@@ -566,6 +575,7 @@ void Game::reset_world() {
     sprites_suspended_ = false;
     autosave_pending_ = false;
     autosave_lineage_ = 0;
+    movie_lineage_ = 0;
 }
 
 // Port addition (leaking barrels): the leaks and fires go on with the game's
@@ -1020,6 +1030,12 @@ void Game::request_autosave() {
 }
 
 // @orig none: port-only autosave
+void Game::wait_for_script_line(std::uint32_t lineage) {
+    autosave_lineage_ = lineage;
+    autosave_give_up_ = kernel_->ticks() + kAutosaveLineageTicks;
+}
+
+// @orig none: port-only autosave
 void Game::draw_autosave_icon(Surface8& screen) {
     if (autosave_icon_us_ == 0) return;
     if (floppy_.empty()) {
@@ -1051,6 +1067,47 @@ void Game::draw_autosave_icon(Surface8& screen) {
             const std::uint8_t index = floppy_[static_cast<std::size_t>(y / kFloppyScale * kFloppyWidth + x / kFloppyScale)];
             if (index == kTransparentIndex) continue;
             if (std::uint8_t* p = screen.at(x0 + x, y0 + y)) *p = index;
+        }
+    }
+}
+
+// @orig none: port addition (F12, original view)
+void Game::toggle_original_view() {
+    original_view_ = !original_view_;
+    view_label_us_ = kViewLabelUs;
+}
+
+// The label of the view F12 just switched to, in the screen's top left
+// corner, for a moment: the main menu's version font (it has its own
+// colours, so it is drawn on a scratch surface), in the palette's nearest
+// white over a black shadow.
+// @orig none: port addition (F12, original view)
+void Game::draw_view_label(Surface8& screen) const {
+    if (view_label_us_ == 0 || !world_) return;
+    const std::string_view text = original_view_ ? tr("ORIGINAL DISPLAY") : tr("ENHANCED DISPLAY");
+    const TextWriter writer(fonts_, kViewLabelFont);
+    constexpr int kPad = 4, kAbove = 32, kHeight = 48;
+    Surface8 scratch(writer.measure(text).width + 2 * kPad, kHeight);
+    TextWriter(fonts_, kViewLabelFont).print(scratch, kPad, kAbove, text);
+    // The nearest colours, but not the cycling ones (0..14).
+    const auto nearest = [this](int r, int g, int b) {
+        int best = 15, best_distance = 1 << 30;
+        for (int i = 15; i < 255; ++i) {
+            const Rgb& c = palette().colors[static_cast<std::size_t>(i)];
+            const int distance = (r - c.r) * (r - c.r) + (g - c.g) * (g - c.g) + (b - c.b) * (b - c.b);
+            if (distance < best_distance) best = i, best_distance = distance;
+        }
+        return static_cast<std::uint8_t>(best);
+    };
+    const std::uint8_t white = nearest(255, 255, 255), black = nearest(0, 0, 0);
+    const int x0 = kFloppyMargin - kPad, y0 = kFloppyMargin + 16 - kAbove;  // the capitals' top 8 px down
+    for (const auto& [shift, colour] : {std::pair{1, black}, std::pair{0, white}}) {
+        for (int sy = 0; sy < scratch.height; ++sy) {
+            for (int sx = 0; sx < scratch.width; ++sx) {
+                const int dx = x0 + sx + shift, dy = y0 + sy + shift;
+                if (scratch.row(sy)[sx] && dx >= 0 && dy >= 0 && dx < screen.width && dy < screen.height)
+                    screen.row(dy)[dx] = colour;
+            }
         }
     }
 }
@@ -1218,10 +1275,11 @@ void Game::update(std::uint32_t elapsed_us) {
         if (!start_no_limit(difficulty)) open_menu(menu_no_game_);
     }
     autosave_icon_us_ -= std::min(autosave_icon_us_, elapsed_us);
+    view_label_us_ -= std::min(view_label_us_, elapsed_us);
     // Port addition: the laser sight follows the aim, in the game only.
     {
         std::optional<LaserAim> laser;
-        if (config_.laser_sight && world_ && !modal() && !movie_ && !sprites_suspended_)
+        if (config_.laser_sight && !original_view_ && world_ && !modal() && !movie_ && !sprites_suspended_)
             laser = laser_aim(*world_, anims_);
         laser_sight_.set_green(config_.laser_colour == 1);
         laser_sight_.update(laser, elapsed_us / 1e6);
@@ -1269,6 +1327,11 @@ void Game::update(std::uint32_t elapsed_us) {
     if (autosave_lineage_) {
         bool running = false;
         kernel_->for_each_process([&](const Process& p) { running |= p.lineage() == autosave_lineage_; });
+        // The time limit counts once the player may act: a script can keep
+        // him still for long (the camera view of a terminal, issue #47).
+        if (modal() || !player_may_act(*world_)) {
+            autosave_give_up_ = std::max(autosave_give_up_, kernel_->ticks() + kAutosaveLineageTicks);
+        }
         if (!running || kernel_->ticks() >= autosave_give_up_) autosave_lineage_ = 0;
     }
     if (autosave_pending_ && kernel_->ticks() >= autosave_due_ && !autosave_lineage_ && !modal() &&
@@ -1418,8 +1481,16 @@ void Game::end_movie() {
     }
     movie_.reset();
     // Port addition: a movie of the mission's course (not the shop's, nor the
-    // start-up's under the menu) ends: autosave.
-    if (!shop_movie && !menu_ && !end_credits_ && !end_credits_pending_) request_autosave();
+    // start-up's under the menu) ends: autosave. Once the script that played
+    // it has ended, its processes and those they started (Process::lineage),
+    // as after a keypad: it often goes on after the movie (a TRIGGER opens
+    // the way, a terminal keeps its busy bit 0x1000 until then); saved
+    // before, the way stayed shut and the terminal dead (issue #47).
+    if (!shop_movie && !menu_ && !end_credits_ && !end_credits_pending_) {
+        request_autosave();
+        if (movie_lineage_ && config_.autosave) wait_for_script_line(movie_lineage_);
+    }
+    movie_lineage_ = 0;
     next_start_up_movie();
 }
 
@@ -1736,8 +1807,9 @@ void Game::on_key(const GameKeyEvent& e) {
     cheat_code_key(*world_, e);
     // Port addition (GameConfig::flashlight): with the 3D lighting, L (no
     // Ctrl or Alt: Ctrl+L is a cheat) switches the Silencer's lamp, the same
-    // setting as the option. The original gives L nothing to do.
-    if (config_.lighting && e.scancode == 0x26 && !e.extended && !(e.flags & (kCtrl | kAlt))) {
+    // setting as the option. The original gives L nothing to do (nor the
+    // original display, F12, which hides the lighting).
+    if (config_.lighting && !original_view_ && e.scancode == 0x26 && !e.extended && !(e.flags & (kCtrl | kAlt))) {
         if (e.pressed && e.count <= 1) {
             config_.flashlight = !config_.flashlight;
             save_config();
@@ -2121,10 +2193,8 @@ void Game::show_keypad(std::int16_t code, Pid pid) {
         if (code != 0 && static_cast<std::int16_t>(screen.result()) == code) {
             request_autosave();
             if (p) {
-                if (++last_lineage_ == 0) ++last_lineage_;
-                autosave_lineage_ = last_lineage_;
-                autosave_give_up_ = kernel_->ticks() + kAutosaveLineageTicks;
-                p->set_lineage(autosave_lineage_);
+                p->set_lineage(machine_->new_lineage());
+                wait_for_script_line(p->lineage());
             }
         }
     });
@@ -2359,7 +2429,7 @@ void Game::set_lighting_gpu(LightingGpu* gpu) {
 
 // @orig none: port lighting
 bool Game::render_lit(const Surface8& screen, std::vector<std::uint32_t>& argb) {
-    if (!config_.lighting || !lighting_ || !lighting_->captured()) return false;
+    if (!config_.lighting || original_view_ || !lighting_ || !lighting_->captured()) return false;
     argb.resize(screen.pixels.size());
     // Port addition: the fires of the leaking barrels' pools light the scene.
     std::vector<PointLight> extra;
@@ -2466,7 +2536,8 @@ void Game::draw_movie_filling(Surface8& screen) const {
 
 // @orig none: port addition (laser sight)
 bool Game::render_laser(const Surface8& screen, std::vector<std::uint32_t>& argb, bool lit) {
-    if (!config_.laser_sight || !world_ || !laser_sight_.visible() || laser_world_layer_.size() != screen.pixels.size())
+    if (!config_.laser_sight || original_view_ || !world_ || !laser_sight_.visible() ||
+        laser_world_layer_.size() != screen.pixels.size())
         return false;
     if (!lit) {
         const Palette& pal = palette();
@@ -2579,6 +2650,7 @@ void Game::render(Surface8& screen, RenderStats* stats) {
             else screen_->draw(s);
             if (cursor_drawn_) cursor_.draw(s);
         });
+        draw_view_label(screen);
         return;
     }
     render_view(screen, stats);
@@ -2590,6 +2662,7 @@ void Game::render(Surface8& screen, RenderStats* stats) {
     };
     if (screen_) draw_window(screen, ui_x_, ui_y_, overlays);  // a UI screen may use the pixels directly
     else draw_window_in_place(screen, ui_x_, ui_y_, overlays);
+    draw_view_label(screen);
 }
 
 // @orig 1188:12F1
@@ -2624,7 +2697,9 @@ void Game::render_view(Surface8& screen, RenderStats* stats, bool keep_view) {
     const GameState& s = world_->state;
     // Port addition: the pieces of the glass piles, drawn among the items.
     DisplayExtras glass;
-    if (config_.glass_debris) glass_debris_.extras(glass);
+    // F12 (toggle_original_view): the display enhancements keep running, unseen.
+    const bool enhanced = !original_view_;
+    if (config_.glass_debris && enhanced) glass_debris_.extras(glass);
     const auto list = build_display_list(*world_, shapes_, View{s.view_left, s.view_top}, screen.width, screen.height,
                                          stats, &glass);
     const double t_listed = now();
@@ -2633,12 +2708,13 @@ void Game::render_view(Surface8& screen, RenderStats* stats, bool keep_view) {
     // shooter.
     if (config_.casings) casings_.advance(*world_, kernel_->ticks(), damage_marks_);
     else casings_.clear();
-    const bool casings = config_.casings && !casings_.flying().empty();
-    const bool marks = config_.impact_marks || config_.blood_marks || config_.casings;
+    const bool casings = enhanced && config_.casings && !casings_.flying().empty();
+    const bool kept_marks = config_.impact_marks || config_.blood_marks || config_.casings;
+    const bool marks = enhanced && kept_marks;
     if (marks) {
         damage_marks_.prepare(*world_, world_->state.game_palette, config_.impact_marks, config_.blood_marks,
                               config_.casings);
-    } else if (damage_marks_.size() != 0) {
+    } else if (!kept_marks && damage_marks_.size() != 0) {
         damage_marks_.clear();
     }
     const double t_prepared = now();
@@ -2688,7 +2764,7 @@ void Game::render_view(Surface8& screen, RenderStats* stats, bool keep_view) {
     const double t_drawn = now();
     // Port addition: what the lighting needs of the world just drawn; what
     // comes over it below (aiming sprites, status bar) is shown unlit.
-    if (config_.lighting) {
+    if (config_.lighting && enhanced) {
         if (!lighting_) {
             lighting_ = std::make_unique<WorldLighting>(shapes_, xform_, &anims_);
             lighting_->set_gpu(lighting_gpu_);
@@ -2710,7 +2786,7 @@ void Game::render_view(Surface8& screen, RenderStats* stats, bool keep_view) {
     // laser sight replaces the crosshair and the target marker, not drawn
     // while it shows (its beam locks on the target itself); they stay
     // placed, the shots aim at the crosshair.
-    const bool laser_only = config_.laser_sight && laser_sight_.visible();
+    const bool laser_only = config_.laser_sight && enhanced && laser_sight_.visible();
     const ScreenSprite* hidden_crosshair =
         laser_only ? world_->state.screen_sprites.get(world_->state.aim.crosshair) : nullptr;
     const ScreenSprite* hidden_marker = laser_only ? world_->state.screen_sprites.get(world_->state.aim.marker) : nullptr;
@@ -2735,7 +2811,7 @@ void Game::render_view(Surface8& screen, RenderStats* stats, bool keep_view) {
         }
     }
     // Port addition: the picture the laser sight goes over.
-    if (config_.laser_sight && laser_sight_.visible() && !keep_view) laser_world_layer_ = screen.pixels;
+    if (laser_only && !keep_view) laser_world_layer_ = screen.pixels;
     // The status bar is laid out for 640 pixels: centred at the bottom.
     if (status_bar_drawn_) {
         draw_window_in_place(screen, ui_x_, screen.height - kScreenHeight,
