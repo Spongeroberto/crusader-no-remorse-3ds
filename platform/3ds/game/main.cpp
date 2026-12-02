@@ -529,6 +529,22 @@ void show_loading(const Game& game) {
 
 void wait_for_start();
 
+// A thread that ends at once, made on the second core at `priority`: the
+// system's answer (0 when it runs there), for the notice when the picture
+// worker cannot start.
+alignas(8) std::uint8_t g_probe_stack[4096];
+void probe_entry(void*) { svcExitThread(); }
+Result probe_core1_thread(s32 priority) {
+    Handle thread = 0;
+    const Result rc = svcCreateThread(&thread, probe_entry, 0, reinterpret_cast<u32*>(g_probe_stack + sizeof g_probe_stack),
+                                      priority, 1);
+    if (R_SUCCEEDED(rc)) {
+        svcWaitSynchronization(thread, U64_MAX);
+        svcCloseHandle(thread);
+    }
+    return rc;
+}
+
 struct BenchOver {};  // thrown past the game's loop once the bench is done
 
 // L held at start-up: the map-change bench. Each map's shapes (Game::map_shapes)
@@ -684,13 +700,19 @@ int main() {
         Result core1_limit = 0;
         if (gpu.ok()) {
             if (!(audio && audio->on_core1())) core1_limit = APT_SetAppCpuTimeLimit(kCore1Percent);
-            if (R_SUCCEEDED(core1_limit)) worker.start(std::min<s32>(0x3F, g_main_priority + 1));
+            // Below the sound's thread on that core, else at its priority.
+            if (R_SUCCEEDED(core1_limit) && !worker.start(std::min<s32>(0x3F, g_main_priority + 1))) {
+                worker.start(std::max<s32>(0x18, g_main_priority - 1));
+            }
         }
         if (!worker.running()) {
-            // Shown under the help, in menus: why the second core is not used.
+            // Shown under the help, in menus: why the second core is not used,
+            // with the system's answer to a bare thread made there.
             char why[64];
-            std::snprintf(why, sizeof why, "Core 1: limit %08lX sound %d", static_cast<unsigned long>(core1_limit),
-                          audio && audio->on_core1() ? 1 : 0);
+            std::snprintf(why, sizeof why, "C1 g%d l%08lX s%d t%08lX p%lX", gpu.ok() ? 1 : 0,
+                          static_cast<unsigned long>(core1_limit), audio && audio->on_core1() ? 1 : 0,
+                          static_cast<unsigned long>(probe_core1_thread(g_main_priority + 1)),
+                          static_cast<unsigned long>(g_main_priority));
             bottom.set_notice(why);
         }
         int picture_mode = worker.running() ? kPictureCore1 : kPictureCore0;
