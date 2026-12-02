@@ -2693,7 +2693,7 @@ void Game::render_view(Surface8& screen, RenderStats* stats, bool keep_view) {
     const double t_start = now();
     screen.clear(0);
     const double t_cleared = now();
-    world_->set_view_size(screen.width, screen.height);
+    world_->set_view_size(screen.width, screen.height, screen.half_resolution());
     const GameState& s = world_->state;
     // Port addition: the pieces of the glass piles, drawn among the items.
     DisplayExtras glass;

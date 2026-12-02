@@ -523,6 +523,19 @@ void test_fast_area() {
     w.set_view_size(640, 480);
     CHECK((w.fast_area() == FastArea::around(30 * 512, 4 * 512)));
     CHECK(!(w.get(wide)->flags & kItemFastArea));
+
+    // Port (3DS): a half-resolution screen keeps the view corner at even
+    // coordinates, rounded down. Camera (100, 0): corner (50 - 320, 25 - 300).
+    w.set_camera(100, 0, 0);
+    CHECK(w.state.view_left == -270 && w.state.view_top == -275);
+    w.set_view_size(640, 480, true);
+    CHECK(w.state.view_left == -270 && w.state.view_top == -276);
+    w.set_camera(102, 0, 0);  // left 51 - 320, odd
+    CHECK(w.state.view_left == -270);
+    w.set_camera(104, 0, 0);
+    CHECK(w.state.view_left == -268);
+    w.set_view_size(640, 480);
+    CHECK(w.state.view_left == -268 && w.state.view_top == -274);
 }
 
 void test_item_search() {

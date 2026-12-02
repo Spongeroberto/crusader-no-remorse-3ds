@@ -709,7 +709,12 @@ public:
     // extra pixels on each side, one more of s per 128 above and below, so
     // the whole view is filled and items still wake up out of sight. No
     // change when the size is the same.
-    void set_view_size(int w, int h);
+    // Port (3DS): `even_view` for a screen at half resolution (Surface8::half),
+    // which keeps only the pixels at even x and y: the view corner is then
+    // always at even coordinates, so the same pixels of the floor are kept
+    // as it scrolls. At odd ones, thin regular patterns (the rope floors)
+    // flickered as every step of a pixel swapped which half of them showed.
+    void set_view_size(int w, int h, bool even_view = false);
     int view_origin_x() const;
     int view_origin_y() const;
     // ITEMCACH.C 1D29, when the controlled NPC is put down at (x, y, z): if
@@ -960,6 +965,7 @@ private:
     void shift_camera(int dx, int dy);  // the view moves by (dx, dy) pixels
     void set_camera_view(std::int32_t x, std::int32_t y, std::int32_t z, int left, int top);
     bool follow_player_ = false;
+    bool even_view_ = false;  // set_view_size
     bool precise_aim_ = false;
     bool remains_loot_ = false;
     std::map<ObjId, std::uint16_t> death_loot_;

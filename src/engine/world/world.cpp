@@ -889,6 +889,12 @@ void World::place_camera(std::int32_t x, std::int32_t y, std::int32_t z) {
 
 // @orig 1188:0CBA
 void World::set_camera_view(std::int32_t x, std::int32_t y, std::int32_t z, int left, int top) {
+    // Port (3DS): see set_view_size. Rounded down, so towards the same side
+    // either way the view moves.
+    if (even_view_) {
+        left &= ~1;
+        top &= ~1;
+    }
     const std::uint16_t ux = static_cast<std::uint16_t>(x), uy = static_cast<std::uint16_t>(y);
     // ANIMCACH.C 0CBA moves the drawn area after the fast area.
     if (!drawn_reset_) {
@@ -920,8 +926,9 @@ int World::view_origin_x() const { return (state.screen_right + 1) / 2; }
 int World::view_origin_y() const { return 300 + ((state.screen_bottom + 1) - 480) / 2; }
 
 // @orig none: port-only native resolution
-void World::set_view_size(int w, int h) {
-    if (state.screen_right == w - 1 && state.screen_bottom == h - 1) return;
+void World::set_view_size(int w, int h, bool even_view) {
+    if (state.screen_right == w - 1 && state.screen_bottom == h - 1 && even_view_ == even_view) return;
+    even_view_ = even_view;
     state.screen_right = static_cast<std::int16_t>(w - 1);
     state.screen_bottom = static_cast<std::int16_t>(h - 1);
     // A cell is 512 units: 256 pixels across in d, 128 down in s.
@@ -1140,8 +1147,15 @@ void World::update_follow_camera(std::uint32_t elapsed_us) {
     }
     const double k = 1 - std::exp(-static_cast<double>(elapsed_us) / kSmoothUs);
     for (int a = 0; a < 2; ++a) follow_view_[a] += (sum[a] / kWindowUs - follow_view_[a]) * k;
-    const int dx = static_cast<int>(std::lround(follow_view_[0])) - state.view_left;
-    const int dy = static_cast<int>(std::lround(follow_view_[1])) - state.view_top;
+    int to_left = static_cast<int>(std::lround(follow_view_[0]));
+    int to_top = static_cast<int>(std::lround(follow_view_[1]));
+    if (even_view_) {
+        // Rounded as set_camera_view will: no move until it reaches a new
+        // even place.
+        to_left &= ~1;
+        to_top &= ~1;
+    }
+    const int dx = to_left - state.view_left, dy = to_top - state.view_top;
     if (dx != 0 || dy != 0) shift_camera(dx, dy);
 }
 
