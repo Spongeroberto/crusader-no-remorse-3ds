@@ -971,15 +971,13 @@ void Game::set_background_saves(bool on) {
 }
 
 // @orig none: the original reads shapes through its own memory manager
-void Game::prepare_shapes(int map) {
-    if (!shapes_file_) return;
+std::vector<std::uint16_t> Game::map_shapes(int map) const {
     std::vector<std::uint16_t> wanted;
-    world_->for_each([&](const Item& item) { wanted.push_back(item.shape); });
     if (map > 0 && static_cast<std::size_t>(map) < fixed_.count()) {
         constexpr std::uint8_t kFamilyGlobEgg = 3;
         for (const FixedRecord& r : read_fixed_map(fixed_, static_cast<std::size_t>(map))) {
             wanted.push_back(r.shape);
-            const ShapeInfo* info = world_->shape_info(r.shape);
+            const ShapeInfo* info = r.shape < typeflags_.size() ? &typeflags_[r.shape] : nullptr;
             if (info && info->family == kFamilyGlobEgg && r.quality != 0) {
                 for (const GlobItem& g : read_glob(globs_, r.quality)) wanted.push_back(g.shape);
             }
@@ -987,9 +985,24 @@ void Game::prepare_shapes(int map) {
     }
     std::sort(wanted.begin(), wanted.end());
     wanted.erase(std::unique(wanted.begin(), wanted.end()), wanted.end());
+    return wanted;
+}
+
+// @orig none: the original reads shapes through its own memory manager
+void Game::prepare_shapes(int map) {
+    if (!shapes_file_) return;
+    const double start = profile_clock_ ? profile_clock_() : 0.0;
+    std::vector<std::uint16_t> wanted = map_shapes(map);
+    world_->for_each([&](const Item& item) { wanted.push_back(item.shape); });
+    std::sort(wanted.begin(), wanted.end());
+    wanted.erase(std::unique(wanted.begin(), wanted.end()), wanted.end());
     shapes_.keep_only(wanted);
     if (loading_notice_ && shapes_.missing(wanted) >= kLoadingNoticeShapes) loading_notice_();
     shapes_.load(wanted);
+    map_load_.map = map;
+    ++map_load_.count;
+    map_load_.read = shapes_.last_load();
+    map_load_.total_us = profile_clock_ ? profile_clock_() - start : 0.0;
 }
 
 // @orig none: port-only autosave

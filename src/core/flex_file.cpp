@@ -43,6 +43,16 @@ FlexFile FlexFile::open(const std::filesystem::path& path) {
     return f;
 }
 
+FlexFile FlexFile::reopen() const {
+    FlexFile f;
+    f.path_ = path_;
+    f.in_.open(path_, std::ios::binary);
+    if (!f.in_) throw std::runtime_error("cannot open " + path_.string());
+    f.index_ = index_;
+    f.file_size_ = file_size_;
+    return f;
+}
+
 void FlexFile::read_at(std::uint32_t offset, std::uint8_t* out, std::size_t size) {
     in_.clear();
     in_.seekg(offset);

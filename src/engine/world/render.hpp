@@ -68,6 +68,30 @@ public:
     // From a FlexFile only (no-ops otherwise): reads the shapes not held yet,
     // and drops every shape not in `shapes`.
     void load(std::span<const std::uint16_t> shapes);
+    // Port only, for slow media: load() reads on `readers` threads of their
+    // own (0: on the calling thread) while the calling thread parses what has
+    // arrived, so that parsing overlaps the reads instead of following them.
+    // With several readers the shapes are split by place in the file and
+    // read at once, each reader through its own handle (FlexFile::reopen).
+    // The shapes are the same either way. `setup`, when set, runs first on
+    // each reader (a console raises its priority there, so that each read is
+    // issued as soon as the last ends).
+    void set_threaded_reads(int readers, std::function<void()> setup = {}) {
+        readers_ = readers;
+        reader_setup_ = std::move(setup);
+    }
+    // What the last load() did, timed by `clock_us` (set_clock) when set.
+    struct LoadStats {
+        std::size_t shapes = 0;     // read
+        std::size_t bytes = 0;      // their file bytes
+        std::size_t requests = 0;   // file reads
+        double total_us = 0;        // the whole load()
+        double parse_us = 0;        // parsing, on the calling thread
+        double wait_us = 0;         // the calling thread waiting for the reads (threaded only)
+        int readers = 0;            // threads that read (0: the calling thread)
+    };
+    const LoadStats& last_load() const { return last_load_; }
+    void set_clock(std::function<double()> clock_us) { clock_us_ = std::move(clock_us); }
     void keep_only(std::span<const std::uint16_t> shapes);
     // How many of `shapes` load() would read (from a FlexFile; 0 otherwise).
     std::size_t missing(std::span<const std::uint16_t> shapes) const;
@@ -108,6 +132,11 @@ private:
     bool reach_exceeded_ = false;
     std::size_t bytes_ = 0;
     std::size_t misses_ = 0;
+    int readers_ = 0;
+    std::vector<FlexFile> more_files_;  // the readers' handles after the first (file_)
+    std::function<void()> reader_setup_;
+    std::function<double()> clock_us_;
+    LoadStats last_load_;
 };
 
 struct DrawItem {
