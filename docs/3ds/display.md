@@ -133,5 +133,13 @@ command buffer (32 KiB) is now flushed before `C3D_FrameEnd`. A GPU that takes o
 200 ms for a picture is taken as stalled: the CPU draws from then on and the bottom
 screen says so.
 
-Open: the console numbers of the full path (the spike timed steps 1–2 only), and the
-look on the console itself.
+**On a classic 3DS (2026-12-02), after that fix:** the picture shows and the game
+runs. The stats line read `p9.4/17.5`: 9.4 ms a frame for the top picture through
+the GPU (expansion, queueing, and the wait in `finish()`), 17.5 ms for the old CPU
+conversion on its sample frames, so about 8 ms a frame saved in the game, more than
+the spike's 2 ms. The CPU path in the game costs more than in the spike's bench
+(10.7 ms); why is not measured. The CPU figure comes from one frame in ten, so it
+may carry some bias.
+
+Open: the 3D slider (the right eye through the GPU) and resuming from the HOME menu,
+on the console.
