@@ -54,11 +54,6 @@ void count_vblank(void*) { g_vblanks.fetch_add(1, std::memory_order_relaxed); }
 bool g_citro3d_counts = false;
 u32 vblanks() { return g_citro3d_counts ? ctr::TopScreenGpu::vblanks() : g_vblanks.load(); }
 
-// One frame in kCpuPictureEvery shows the top screen's picture the old way,
-// converted by the CPU straight into the framebuffer (top_screen.hpp), the
-// others through the GPU (top_screen_gpu.hpp): the frame times on the bottom
-// screen compare the two (docs/3ds/display.md).
-constexpr int kCpuPictureEvery = 10;
 
 // A steady 30 fps: a picture is shown for two refreshes, never one, and the
 // game advances by the refreshes that passed. The kernel ticks at 60 Hz, so
@@ -596,12 +591,7 @@ int main() {
         double fps_since = now_us();
         int frames = 0;
         double update_us = 0, render_us = 0, present_us = 0, slowest_us = 0;
-        // The top screen's picture, each way (the right eye's shifting left
-        // out): its time and frames since the last stats line.
-        long frame_number = 0;
         bool gpu_stall_shown = false;
-        double picture_us[2] = {0, 0};  // GPU, CPU
-        int picture_frames[2] = {0, 0};
         // Diagnosis (slowdown by the water): render_view's phases and the
         // items visited / drawn, averaged over the stats line's second.
         game.set_profile_clock(now_us);
@@ -629,19 +619,18 @@ int main() {
             const double t_rendered = now_us();
             visited_sum += render_stats.visited;
             drawn_sum += render_stats.drawn;
-            // The picture: the left eye, and the right made from it in 3D.
-            const bool cpu_picture = !gpu.ok() || frame_number++ % kCpuPictureEvery == 0;
+            // The picture: the left eye, and the right made from it in 3D,
+            // through the GPU; by the CPU (top_screen.hpp) only without
+            // citro3d or after the GPU stalled (docs/3ds/display.md).
+            const bool cpu_picture = !gpu.ok();
             const Palette& palette = game.palette();
             const int w = screen.stored_width(), h = screen.stored_height();
-            double picture = 0, from = now_us();
             if (cpu_picture) ctr::draw_to_top_screen(screen, palette);
             else gpu.draw(GFX_LEFT, w, h, 1, palette, [&](int y) { return screen.row(y); });
-            picture += now_us() - from;
             if (slider > 0) {
                 // The shift is made on the CPU either way; only the right eye's
                 // conversion goes through the GPU.
                 ctr::make_right_eye(screen, slider, right_eye);
-                from = now_us();
                 if (cpu_picture) {
                     ctr::detail::draw_top_eye(GFX_RIGHT, w, h, palette,
                                               [&](int x, int y) { return right_eye[std::size_t(y) * w + x]; });
@@ -649,7 +638,6 @@ int main() {
                     gpu.draw(GFX_RIGHT, w, h, 1, palette,
                              [&](int y) { return right_eye.data() + std::size_t(y) * w; });
                 }
-                picture += now_us() - from;
             }
             bottom.update(stats);
             if (cpu_picture) {
@@ -657,9 +645,7 @@ int main() {
             } else {
                 // The GPU wrote the top screen: only the bottom one was written
                 // through the CPU's cache.
-                from = now_us();
                 gpu.finish();
-                picture += now_us() - from;
                 GSPGPU_FlushDataCache(gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, nullptr, nullptr), 320 * 240 * 3);
             }
             if (gpu.stalled() && !gpu_stall_shown) {
@@ -667,8 +653,6 @@ int main() {
                 bottom.set_notice("Top screen: GPU stalled, CPU used");
                 gpu_stall_shown = true;
             }
-            picture_us[cpu_picture] += picture;
-            ++picture_frames[cpu_picture];
             const double t_presented = now_us();
             // A swap shows at the refresh after it is asked for. The previous
             // one was asked for at refresh `last_swap` and shown at the next:
@@ -684,9 +668,8 @@ int main() {
             slowest_us = std::max(slowest_us, frame_us);
             ++frames;
             // Once a second: the frame rate, the slowest frame and the average
-            // time of each part (without the wait for the screen), then the
-            // top screen's picture through the GPU / the CPU (p), the right
-            // eye's shift left out. Short labels: the line must fit 320 pixels.
+            // time of each part (without the wait for the screen). Short
+            // labels: the line must fit 320 pixels.
             if (t - fps_since >= 1'000'000.0) {
                 const auto ms = [](double us, int n) { return n ? us / n / 1000.0 : 0.0; };
                 char line[128];
@@ -701,8 +684,6 @@ int main() {
                 frames = 0;
                 fps_since = t;
                 update_us = render_us = present_us = slowest_us = 0;
-                picture_us[0] = picture_us[1] = 0;
-                picture_frames[0] = picture_frames[1] = 0;
             }
         }
     } catch (const std::exception& e) {

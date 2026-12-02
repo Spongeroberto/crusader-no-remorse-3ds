@@ -114,10 +114,10 @@ on a classic 3DS, the same picture.
   GPU frames. The loading screen and the bench keep the CPU conversion.
 - **Fallback:** without citro3d or its memory (384 KiB linear, of the 4 MiB linear heap)
   the CPU path is used.
-- **Comparison on the console:** one frame in 10 shows the picture the old way. The
-  bottom screen's stats line ends with `p<gpu>/<cpu>`, ms a frame for the top picture
-  each way (both eyes in 3D, the shift left out); the line is now
-  `fps max u d s p` without the `fps`/`max` labels so it fits 320 pixels.
+- **Comparison on the console:** while it was measured, one frame in 10 showed the
+  picture the old way and the stats line ended with `p<gpu>/<cpu>` (below). Once the
+  console checks passed (2026-12-02) that sampling was dropped: the CPU conversion now
+  runs only as the fallback (no citro3d, or a stalled GPU).
 
 Checked in Lime3DS (2026-12-02): a build showing the GPU picture in the left eye and
 the CPU conversion of the same frame in the right gave identical eyes (0 pixels
