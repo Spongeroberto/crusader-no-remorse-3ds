@@ -9,6 +9,7 @@
 // sdmc:/3ds/crusader. Sound and music go through the DSP (ctr_audio.hpp).
 
 #include "core/pad_config.hpp"
+#include "core/flex_file.hpp"
 #include "core/language.hpp"
 #include "engine/input/keyboard.hpp"
 #include "engine/ui/inventory_panel.hpp"
@@ -56,11 +57,11 @@ bool g_citro3d_counts = false;
 u32 vblanks() { return g_citro3d_counts ? ctr::TopScreenGpu::vblanks() : g_vblanks.load(); }
 
 // A map's shapes are read on threads of their own while the game's thread
-// parses them (Game::set_threaded_shape_reads), one reader: see
+// parses them (Game::set_threaded_shape_reads), two readers: see
 // docs/3ds/baseline.md, "Map changes". Each reader runs just above the
 // game's thread, so that it issues the next read as soon as one ends instead
 // of waiting for the parsing.
-constexpr int kShapeReaders = 1;
+constexpr int kShapeReaders = 2;
 s32 g_main_priority = 0x30;
 std::atomic<int> g_reader_core{-1};  // the core the last reader ran on, shown with the map's times
 void shape_reader_setup() {
@@ -533,12 +534,17 @@ struct BenchOver {};  // thrown past the game's loop once the bench is done
 // L held at start-up: the map-change bench. Each map's shapes (Game::map_shapes)
 // are read with nothing held, once with each number of reader threads (the
 // order turned from map to map), and the times printed on the bottom screen.
-void bench_map_loads(Game& game) {
+void bench_map_loads(Game& game, const std::filesystem::path& data) {
     consoleInit(GFX_BOTTOM, nullptr);
     constexpr int kMaps[] = {1, 3, 5, 7, 9, 13, 15, 19};
-    constexpr int kReaders[] = {0, 1, 2, 4};
+    // r0..r2: ShapeCache::load with 0 to 2 reader threads; f: the same
+    // requests (FlexFile::plan) through an unbuffered C file, read only,
+    // as the probe read (docs/3ds/baseline.md).
+    constexpr int kReaders[] = {0, 1, 2, -1};
     constexpr int kWays = 4;
-    std::printf("Map loads, ms by reader threads\n map   KiB reqs    r0    r1    r2    r4\n");
+    std::printf("Map loads, ms\n map   KiB reqs    r0    r1    r2     f\n");
+    FlexFile index = FlexFile::open(data / "STATIC/SHAPES.FLX");
+    std::vector<std::uint8_t> block;
     double total[kWays] = {}, parse[kWays] = {}, wait[kWays] = {};
     ShapeCache& shapes = game.shapes();
     for (std::size_t m = 0; m < std::size(kMaps); ++m) {
@@ -547,6 +553,23 @@ void bench_map_loads(Game& game) {
         std::size_t kib = 0, requests = 0;
         for (int k = 0; k < kWays; ++k) {
             const int way = (k + static_cast<int>(m)) % kWays;
+            if (kReaders[way] < 0) {
+                const double t0 = now_us();
+                std::vector<std::size_t> entries(wanted.begin(), wanted.end());
+                std::FILE* in = std::fopen((data / "STATIC/SHAPES.FLX").c_str(), "rb");
+                if (in) {
+                    std::setvbuf(in, nullptr, _IONBF, 0);
+                    for (const FlexFile::Span& span : index.plan(entries)) {
+                        block.resize(span.size);
+                        std::fseek(in, static_cast<long>(span.offset), SEEK_SET);
+                        if (std::fread(block.data(), 1, block.size(), in) != block.size()) break;
+                    }
+                    std::fclose(in);
+                }
+                ms[way] = (now_us() - t0) / 1000;
+                total[way] += ms[way];
+                continue;
+            }
             shapes.keep_only({});
             shapes.set_threaded_reads(kReaders[way], shape_reader_setup);
             shapes.load(wanted);
@@ -608,7 +631,7 @@ int main() {
         Game game(data, fs::path(kRoot) / "SAVEGAME", {}, true);
         game.set_profile_clock(now_us);
         if (bench) {
-            bench_map_loads(game);
+            bench_map_loads(game, data);
             throw BenchOver{};
         }
         game.set_threaded_shape_reads(kShapeReaders, shape_reader_setup);
@@ -658,8 +681,17 @@ int main() {
         // there. Its share of that core is the sound's, asked for here when
         // the sound did not.
         ctr::PictureWorker worker;
-        if (gpu.ok() && ((audio && audio->on_core1()) || R_SUCCEEDED(APT_SetAppCpuTimeLimit(kCore1Percent)))) {
-            worker.start(std::min<s32>(0x3F, g_main_priority + 1));
+        Result core1_limit = 0;
+        if (gpu.ok()) {
+            if (!(audio && audio->on_core1())) core1_limit = APT_SetAppCpuTimeLimit(kCore1Percent);
+            if (R_SUCCEEDED(core1_limit)) worker.start(std::min<s32>(0x3F, g_main_priority + 1));
+        }
+        if (!worker.running()) {
+            // Shown under the help, in menus: why the second core is not used.
+            char why[64];
+            std::snprintf(why, sizeof why, "Core 1: limit %08lX sound %d", static_cast<unsigned long>(core1_limit),
+                          audio && audio->on_core1() ? 1 : 0);
+            bottom.set_notice(why);
         }
         int picture_mode = worker.running() ? kPictureCore1 : kPictureCore0;
         bool picture_pending = false;  // the worker holds the last frame's picture, to show in this one

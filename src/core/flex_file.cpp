@@ -69,9 +69,9 @@ std::vector<std::uint8_t> FlexFile::read(std::size_t i) {
     return bytes;
 }
 
-void FlexFile::read_many(std::span<const std::size_t> entries,
-                         const std::function<void(std::size_t, std::vector<std::uint8_t>)>& out,
-                         std::size_t max_gap, std::size_t max_request) {
+// Entries in file order, empty ones left out.
+std::vector<FlexFile::Span> FlexFile::plan(std::span<const std::size_t> entries, std::size_t max_gap,
+                                          std::size_t max_request) const {
     std::vector<std::size_t> order;
     for (std::size_t i : entries) {
         if (size(i) != 0) order.push_back(i);
@@ -79,8 +79,7 @@ void FlexFile::read_many(std::span<const std::size_t> entries,
     std::sort(order.begin(), order.end(),
               [this](std::size_t a, std::size_t b) { return index_[a].offset < index_[b].offset; });
     order.erase(std::unique(order.begin(), order.end()), order.end());
-
-    std::vector<std::uint8_t> buffer;
+    std::vector<Span> spans;
     for (std::size_t first = 0; first < order.size();) {
         // Grow the request while the next entry is close and it stays small
         // enough; a single entry larger than max_request is read alone.
@@ -93,14 +92,33 @@ void FlexFile::read_many(std::span<const std::size_t> entries,
             if (s.offset > end + max_gap || next_end - start > max_request) break;
             end = next_end;
         }
-        buffer.resize(static_cast<std::size_t>(end - start));
-        read_at(start, buffer.data(), buffer.size());
-        for (std::size_t k = first; k < last; ++k) {
-            const Slot& s = index_[order[k]];
-            const auto* at = buffer.data() + (s.offset - start);
-            out(order[k], std::vector<std::uint8_t>(at, at + s.size));
-        }
+        spans.push_back({start, static_cast<std::size_t>(end - start)});
         first = last;
+    }
+    return spans;
+}
+
+void FlexFile::read_many(std::span<const std::size_t> entries,
+                         const std::function<void(std::size_t, std::vector<std::uint8_t>)>& out,
+                         std::size_t max_gap, std::size_t max_request) {
+    std::vector<std::size_t> order;
+    for (std::size_t i : entries) {
+        if (size(i) != 0) order.push_back(i);
+    }
+    std::sort(order.begin(), order.end(),
+              [this](std::size_t a, std::size_t b) { return index_[a].offset < index_[b].offset; });
+    order.erase(std::unique(order.begin(), order.end()), order.end());
+
+    std::vector<std::uint8_t> buffer;
+    std::size_t next = 0;  // the first entry of order not handed out yet
+    for (const Span& span : plan(entries, max_gap, max_request)) {
+        buffer.resize(span.size);
+        read_at(span.offset, buffer.data(), buffer.size());
+        for (; next < order.size() && index_[order[next]].offset < span.offset + span.size; ++next) {
+            const Slot& s = index_[order[next]];
+            const auto* at = buffer.data() + (s.offset - span.offset);
+            out(order[next], std::vector<std::uint8_t>(at, at + s.size));
+        }
     }
 }
 

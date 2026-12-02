@@ -37,6 +37,15 @@ public:
                    const std::function<void(std::size_t entry, std::vector<std::uint8_t> bytes)>& out,
                    std::size_t max_gap = 64 * 1024, std::size_t max_request = 1024 * 1024);
 
+    // The requests read_many issues for `entries`: file spans (offset, size),
+    // in file order.
+    struct Span {
+        std::uint32_t offset;
+        std::size_t size;
+    };
+    std::vector<Span> plan(std::span<const std::size_t> entries, std::size_t max_gap = 64 * 1024,
+                           std::size_t max_request = 1024 * 1024) const;
+
     // File reads issued so far.
     std::size_t requests() const { return requests_; }
 
