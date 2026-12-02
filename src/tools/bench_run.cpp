@@ -97,6 +97,7 @@ std::string run_bench(const BenchOptions& o) {
         c.follow_player = c.directional_move = c.directional_aim = true;
         c.impact_marks = c.blood_marks = c.casings = c.barrel_leaks = c.glass_debris = true;
         c.remains_loot = c.fix_original_bugs = true;
+        c.lighting = false;  // the 3DS never lights its picture
     }
     game.new_game(0);
     const double load_ms = (now() - t0) / 1000.0;

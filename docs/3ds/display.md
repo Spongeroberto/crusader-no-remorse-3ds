@@ -141,5 +141,7 @@ the spike's 2 ms. The CPU path in the game costs more than in the spike's bench
 (10.7 ms); why is not measured. The CPU figure comes from one frame in ten, so it
 may carry some bias.
 
-Open: the 3D slider (the right eye through the GPU) and resuming from the HOME menu,
-on the console.
+The 3D slider works on the console too (the right eye through the GPU).
+
+Open: resuming from the HOME menu on the console (the refresh count then comes from
+citro3d's VBlank0 callback, which citro3d sets again on resume).

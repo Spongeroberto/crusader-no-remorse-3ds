@@ -602,6 +602,10 @@ int main() {
         bool gpu_stall_shown = false;
         double picture_us[2] = {0, 0};  // GPU, CPU
         int picture_frames[2] = {0, 0};
+        // Diagnosis (slowdown by the water): render_view's phases and the
+        // items visited / drawn, averaged over the stats line's second.
+        game.set_profile_clock(now_us);
+        double visited_sum = 0, drawn_sum = 0;
         while (aptMainLoop()) {
             hidScanInput();
             const double t = now_us();
@@ -620,8 +624,11 @@ int main() {
                 else screen.detach_depth();
                 gfxSet3D(slider > 0);
             }
-            game.render(screen);
+            RenderStats render_stats;
+            game.render(screen, &render_stats);
             const double t_rendered = now_us();
+            visited_sum += render_stats.visited;
+            drawn_sum += render_stats.drawn;
             // The picture: the left eye, and the right made from it in 3D.
             const bool cpu_picture = !gpu.ok() || frame_number++ % kCpuPictureEvery == 0;
             const Palette& palette = game.palette();
@@ -683,10 +690,13 @@ int main() {
             if (t - fps_since >= 1'000'000.0) {
                 const auto ms = [](double us, int n) { return n ? us / n / 1000.0 : 0.0; };
                 char line[128];
-                std::snprintf(line, sizeof line, "%.1f %.0f u%.1f d%.1f s%.1f p%.1f/%.1f",
-                              frames * 1'000'000.0 / (t - fps_since), slowest_us / 1000.0, ms(update_us, frames),
-                              ms(render_us, frames), ms(present_us, frames), ms(picture_us[0], picture_frames[0]),
-                              ms(picture_us[1], picture_frames[1]));
+                const Game::Profile& pr = game.profile();
+                std::snprintf(line, sizeof line, "%.1f u%.1f d%.1f L%.1f D%.1f O%.1f v%.0f n%.0f",
+                              frames * 1'000'000.0 / (t - fps_since), ms(update_us, frames), ms(render_us, frames),
+                              ms(pr.list_us, frames), ms(pr.draw_us, frames), ms(pr.overlay_us, frames),
+                              visited_sum / frames, drawn_sum / frames);
+                game.reset_profile();
+                visited_sum = drawn_sum = 0;
                 stats = line;
                 frames = 0;
                 fps_since = t;
