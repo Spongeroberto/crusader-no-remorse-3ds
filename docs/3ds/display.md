@@ -124,5 +124,14 @@ the CPU conversion of the same frame in the right gave identical eyes (0 pixels
 different) on the logo screen and on full-colour movie frames, as the emulator's
 side-by-side view shows them (scaled down to its window).
 
+**Gotcha found on the console (2026-12-02):** the first build froze with a black top
+screen. Inside a frame, `C3D_SyncDisplayTransfer` queues the commands before it
+without flushing them from the data cache; citro3d relies on `C3D_FrameEnd(0)`
+flushing the whole linear heap, which `GX_CMDLIST_FLUSH` skips. The GPU read stale
+commands and hung; Lime3DS has no cache, so it showed nothing. The frame's whole
+command buffer (32 KiB) is now flushed before `C3D_FrameEnd`. A GPU that takes over
+200 ms for a picture is taken as stalled: the CPU draws from then on and the bottom
+screen says so.
+
 Open: the console numbers of the full path (the spike timed steps 1–2 only), and the
 look on the console itself.
