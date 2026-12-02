@@ -119,4 +119,10 @@ on a classic 3DS, the same picture.
   each way (both eyes in 3D, the shift left out); the line is now
   `fps max u d s p` without the `fps`/`max` labels so it fits 320 pixels.
 
-Open: the console numbers of the full path (the spike timed steps 1–2 only).
+Checked in Lime3DS (2026-12-02): a build showing the GPU picture in the left eye and
+the CPU conversion of the same frame in the right gave identical eyes (0 pixels
+different) on the logo screen and on full-colour movie frames, as the emulator's
+side-by-side view shows them (scaled down to its window).
+
+Open: the console numbers of the full path (the spike timed steps 1–2 only), and the
+look on the console itself.
