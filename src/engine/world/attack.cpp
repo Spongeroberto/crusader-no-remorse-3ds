@@ -111,6 +111,15 @@ void set_controlled_npc(Kernel& kernel, World& world, const AnimDat& anims, ObjI
     if (npc != 1) {
         kernel.fail_processes(npc, Kernel::kAnyType, 1);
         if (in_combat(world, npc)) clear_in_combat(kernel, world, anims, npc);
+        // Port: an NPC made by Actor::I_createActorCru starts on frame
+        // (facing * 2 + 4) & 0xF, a blank frame (1 x 1) for shapes with 8
+        // directions, until its first animation. Its activity would stand it;
+        // one taken over at once (the robot of mission 1's monitor) stayed
+        // invisible until it moved. Standing it shows it, and changes
+        // nothing for an NPC already standing (last animation 0).
+        const auto r = world.npc_record(npc);
+        if (!r.empty() && (r[npc::kLastAnim] | r[npc::kLastAnim + 1] << 8) == 0 && anims.action(item->shape, 0))
+            do_anim(kernel, world, anims, npc, 0, kDirCurrent);
     }
     world.set_camera(item->x, item->y, item->z & 0xFF);
 }
