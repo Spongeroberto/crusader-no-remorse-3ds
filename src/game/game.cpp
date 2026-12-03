@@ -685,11 +685,18 @@ void Game::load_save(int slot) { load_save_file(save_dir_ / ("SAVEGAME." + std::
 // @orig 1058:02F1 1028:0000
 void Game::load_save_file(const std::filesystem::path& path) {
     finish_saves();
+    load_saved_game(read_file(path), path.string());
+}
+
+// @orig 1058:02F1 1028:0000
+void Game::load_saved_game(std::vector<std::uint8_t> bytes, const std::string& name) {
+    // Checked before the world is reset: a damaged file leaves the game as it was.
+    const auto save = FlexArchive::from_bytes(bytes, name);
     reset_world();
-    const auto save = FlexArchive::open(path);
     world_->load_saved_items(save);
     const Item* player = world_->get(1);
     if (!player) throw std::runtime_error("saved game without the player (item 1)");
+    last_save_ = std::move(bytes);
     // 1058:02F1 ends by setting the BA-40's ammo type from the difficulty read.
     dtable::set_difficulty(world_->state.difficulty);
     // Saves whose cell chains were cut (issue #45) keep items out of every
@@ -925,11 +932,17 @@ void Game::save_game(int slot) {
     auto bytes = saved_game(slot);
     std::filesystem::create_directories(save_dir_);
     write_file_replacing(save_dir_ / ("SAVEGAME." + std::to_string(slot)), bytes);
+    last_save_ = std::move(bytes);
 }
 
 // @orig 1058:0115
 std::vector<std::uint8_t> Game::saved_game(int slot) {
     if (slot < 1 || slot > LoadScreen::kNames) throw std::runtime_error("no save slot " + std::to_string(slot));
+    return saved_game_named(save_names_[static_cast<std::size_t>(slot - 1)]);
+}
+
+// @orig 1058:0115
+std::vector<std::uint8_t> Game::saved_game_named(const std::string& text) {
     FlexWriter flex(1024);
     auto bytes = [](std::initializer_list<std::uint32_t> words, std::size_t width) {
         std::vector<std::uint8_t> out;
@@ -941,7 +954,6 @@ std::vector<std::uint8_t> Game::saved_game(int slot) {
     // Entry 9: the slot's name, 32 bytes (DS:7964); 90: the alert (DS:135C);
     // 91: Weasel's introduction played (DS:5ECF).
     std::vector<std::uint8_t> name(32, 0);
-    const std::string& text = save_names_[static_cast<std::size_t>(slot - 1)];
     std::copy_n(text.begin(), std::min<std::size_t>(text.size(), 31), name.begin());
     flex.add(9, name);
     flex.add(90, bytes({world_->state.alert_active ? 1u : 0u}, 1));
@@ -1025,7 +1037,8 @@ void Game::autosave() {
         set_save_name(kAutoSave, tr("AUTOSAVE"));
         if (save_writer_) {
             std::filesystem::create_directories(save_dir_);
-            save_writer_->write(save_dir_ / ("SAVEGAME." + std::to_string(kAutoSave)), saved_game(kAutoSave));
+            last_save_ = saved_game(kAutoSave);
+            save_writer_->write(save_dir_ / ("SAVEGAME." + std::to_string(kAutoSave)), last_save_);
         } else {
             save_game(kAutoSave);
         }
@@ -1033,6 +1046,59 @@ void Game::autosave() {
     } catch (const std::exception& e) {
         std::fprintf(stderr, "autosave: %s\n", e.what());
     }
+}
+
+// @orig none: port addition (quick resume)
+bool Game::resume_is_exact() const {
+    // A load chosen (or a new game) waits for the next update: the game on
+    // screen is already left.
+    if (pending_load_ || pending_new_game_ || pending_no_limit_) return false;
+    if (!world_ || movie_ || end_credits_ || end_credits_pending_ || (menu_ && menu_no_game_)) return false;
+    return world_->get(1) && !world_->is_dead(1) && world_->state.controlled_npc == 1;
+}
+
+// @orig none: port addition (quick resume)
+std::vector<std::uint8_t> Game::resume_state() {
+    finish_saves();
+    if (resume_is_exact()) return saved_game_named(kResumeName);
+    if (pending_load_) {
+        const auto path = save_dir_ / ("SAVEGAME." + std::to_string(pending_load_));
+        if (std::filesystem::exists(path)) return read_file(path);
+    }
+    if (pending_new_game_ || pending_no_limit_) return {};
+    return last_save_;
+}
+
+// @orig none: port addition (quick resume)
+bool Game::write_resume(const std::filesystem::path& path) {
+    const auto bytes = resume_state();
+    if (bytes.empty()) {
+        std::error_code error;
+        std::filesystem::remove(path, error);
+        return false;
+    }
+    std::filesystem::create_directories(path.parent_path());
+    write_file_replacing(path, bytes);
+    return true;
+}
+
+// @orig none: port addition (quick resume)
+void Game::load_resume(const std::filesystem::path& path) {
+    std::error_code error;
+    std::vector<std::uint8_t> bytes;
+    try {
+        bytes = read_file(path);
+    } catch (...) {
+        std::filesystem::remove(path, error);
+        throw;
+    }
+    std::filesystem::remove(path, error);
+    const auto save = FlexArchive::from_bytes(bytes, path.string());
+    const auto entry = save.entry(9);
+    const std::string name(entry.begin(), std::find(entry.begin(), entry.end(), std::uint8_t{0}));
+    load_saved_game(std::move(bytes), path.string());
+    view_label_ = name == kResumeName ? tr("RESUMED") : tr("RESUMED FROM THE LAST SAVE");
+    view_label_us_ = kViewLabelUs;
 }
 
 // @orig none: port-only autosave
@@ -1087,17 +1153,18 @@ void Game::draw_autosave_icon(Surface8& screen) {
 // @orig none: port addition (F12, original view)
 void Game::toggle_original_view() {
     original_view_ = !original_view_;
+    view_label_ = original_view_ ? tr("ORIGINAL DISPLAY") : tr("ENHANCED DISPLAY");
     view_label_us_ = kViewLabelUs;
 }
 
-// The label of the view F12 just switched to, in the screen's top left
+// The label of the view F12 just switched to (or that the game resumed), in the screen's top left
 // corner, for a moment: the main menu's version font (it has its own
 // colours, so it is drawn on a scratch surface), in the palette's nearest
 // white over a black shadow.
 // @orig none: port addition (F12, original view)
 void Game::draw_view_label(Surface8& screen) const {
     if (view_label_us_ == 0 || !world_) return;
-    const std::string_view text = original_view_ ? tr("ORIGINAL DISPLAY") : tr("ENHANCED DISPLAY");
+    const std::string_view text = view_label_;
     const TextWriter writer(fonts_, kViewLabelFont);
     constexpr int kPad = 4, kAbove = 32, kHeight = 48;
     Surface8 scratch(writer.measure(text).width + 2 * kPad, kHeight);
