@@ -97,6 +97,16 @@ No date comparison with the regular saves is needed: the file is removed wheneve
 game runs again, and the regular saves are only written while it runs, so a resume file
 that exists is always newer than every save.
 
+## Checked on the console
+
+On a classic 3DS (2026-12-03), each resumed as described: the lid closed in a fight,
+then the game played on and closed from the HOME Menu (resumed where HOME was pressed,
+not where the lid closed); the HOME Menu in play; the HOME Menu on a keypad's screen
+(back in front of the keypad, usable); the HOME Menu during a cutscene (`RESUMED FROM
+THE LAST SAVE`); and the HOME Menu at the start-up menu (the normal start-up). The
+times of the writes were not noted yet; `resume.txt` and the stats line after a resume
+give them.
+
 ## Consequences
 
 - **A crash or a flat battery in play leaves no resume**: the next start is the normal
