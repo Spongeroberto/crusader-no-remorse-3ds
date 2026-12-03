@@ -9,11 +9,13 @@
 // sdmc:/3ds/crusader. Sound and music go through the DSP (ctr_audio.hpp).
 
 #include "core/pad_config.hpp"
+#include "core/flex_file.hpp"
 #include "core/language.hpp"
 #include "engine/input/keyboard.hpp"
 #include "engine/ui/inventory_panel.hpp"
 #include "ctr_audio.hpp"
 #include "game/game.hpp"
+#include "picture_worker.hpp"
 #include "top_screen.hpp"
 #include "top_screen_gpu.hpp"
 
@@ -53,6 +55,30 @@ std::atomic<u32> g_vblanks{0};
 void count_vblank(void*) { g_vblanks.fetch_add(1, std::memory_order_relaxed); }
 bool g_citro3d_counts = false;
 u32 vblanks() { return g_citro3d_counts ? ctr::TopScreenGpu::vblanks() : g_vblanks.load(); }
+
+// A map's shapes are read on threads of their own while the game's thread
+// parses them (Game::set_threaded_shape_reads), two readers: see
+// docs/3ds/baseline.md, "Map changes". Each reader runs just above the
+// game's thread, so that it issues the next read as soon as one ends instead
+// of waiting for the parsing.
+constexpr int kShapeReaders = 2;
+s32 g_main_priority = 0x30;
+std::atomic<int> g_reader_core{-1};  // the core the last reader ran on, shown with the map's times
+void shape_reader_setup() {
+    svcSetThreadPriority(CUR_THREAD_HANDLE, std::max<s32>(0x18, g_main_priority - 1));
+    g_reader_core = svcGetProcessorID();
+}
+
+// Where the top screen's palette is expanded: on the second core
+// (PictureWorker), one frame behind, when it can be; on the game's core in 3D
+// or without the second core. A tap at the bottom of the touch screen (under
+// the equipment) switches between the two, to compare them. The share of the
+// second core stays at the sound's 30%: at 80% the system's services there
+// (GSP among them) slowed the game's thread more than the expansion gained
+// (docs/3ds/display.md, "On the second core").
+enum PictureMode : int { kPictureCore0, kPictureCore1, kPictureModes };
+constexpr u32 kCore1Percent = 30;
+constexpr int kModeTapTop = 222;  // touch screen rows from here down: below the equipment and the help
 
 
 // A steady 30 fps: a picture is shown for two refreshes, never one, and the
@@ -504,6 +530,86 @@ void show_loading(const Game& game) {
     gspWaitForVBlank();
 }
 
+void wait_for_start();
+
+// A thread that ends at once, made on the second core at `priority`: the
+// system's answer (0 when it runs there), for the notice when the picture
+// worker cannot start.
+alignas(8) std::uint8_t g_probe_stack[4096];
+void probe_entry(void*) { svcExitThread(); }
+Result probe_core1_thread(s32 priority) {
+    Handle thread = 0;
+    const Result rc = svcCreateThread(&thread, probe_entry, 0, reinterpret_cast<u32*>(g_probe_stack + sizeof g_probe_stack),
+                                      priority, 1);
+    if (R_SUCCEEDED(rc)) {
+        svcWaitSynchronization(thread, U64_MAX);
+        svcCloseHandle(thread);
+    }
+    return rc;
+}
+
+struct BenchOver {};  // thrown past the game's loop once the bench is done
+
+// L held at start-up: the map-change bench. Each map's shapes (Game::map_shapes)
+// are read with nothing held, once with each number of reader threads (the
+// order turned from map to map), and the times printed on the bottom screen.
+void bench_map_loads(Game& game, const std::filesystem::path& data) {
+    consoleInit(GFX_BOTTOM, nullptr);
+    constexpr int kMaps[] = {1, 3, 5, 7, 9, 13, 15, 19};
+    // r0..r2: ShapeCache::load with 0 to 2 reader threads; f: the same
+    // requests (FlexFile::plan) through an unbuffered C file, read only,
+    // as the probe read (docs/3ds/baseline.md).
+    constexpr int kReaders[] = {0, 1, 2, -1};
+    constexpr int kWays = 4;
+    std::printf("Map loads, ms\n map   KiB reqs    r0    r1    r2     f\n");
+    FlexFile index = FlexFile::open(data / "STATIC/SHAPES.FLX");
+    std::vector<std::uint8_t> block;
+    double total[kWays] = {}, parse[kWays] = {}, wait[kWays] = {};
+    ShapeCache& shapes = game.shapes();
+    for (std::size_t m = 0; m < std::size(kMaps); ++m) {
+        const std::vector<std::uint16_t> wanted = game.map_shapes(kMaps[m]);
+        double ms[kWays] = {};
+        std::size_t kib = 0, requests = 0;
+        for (int k = 0; k < kWays; ++k) {
+            const int way = (k + static_cast<int>(m)) % kWays;
+            if (kReaders[way] < 0) {
+                const double t0 = now_us();
+                std::vector<std::size_t> entries(wanted.begin(), wanted.end());
+                std::FILE* in = std::fopen((data / "STATIC/SHAPES.FLX").c_str(), "rb");
+                if (in) {
+                    std::setvbuf(in, nullptr, _IONBF, 0);
+                    for (const FlexFile::Span& span : index.plan(entries)) {
+                        block.resize(span.size);
+                        std::fseek(in, static_cast<long>(span.offset), SEEK_SET);
+                        if (std::fread(block.data(), 1, block.size(), in) != block.size()) break;
+                    }
+                    std::fclose(in);
+                }
+                ms[way] = (now_us() - t0) / 1000;
+                total[way] += ms[way];
+                continue;
+            }
+            shapes.keep_only({});
+            shapes.set_threaded_reads(kReaders[way], shape_reader_setup);
+            shapes.load(wanted);
+            const ShapeCache::LoadStats& l = shapes.last_load();
+            ms[way] = l.total_us / 1000;
+            total[way] += l.total_us / 1000;
+            parse[way] += l.parse_us / 1000;
+            wait[way] += l.wait_us / 1000;
+            if (kReaders[way] == 0) kib = l.bytes / 1024, requests = l.requests;
+        }
+        std::printf("%4d %5zu %4zu %5.0f %5.0f %5.0f %5.0f\n", kMaps[m], kib, requests, ms[0], ms[1], ms[2], ms[3]);
+    }
+    std::printf("total          %5.0f %5.0f %5.0f %5.0f\n", total[0], total[1], total[2], total[3]);
+    std::printf("parse          %5.0f %5.0f %5.0f %5.0f\n", parse[0], parse[1], parse[2], parse[3]);
+    std::printf("wait           %5.0f %5.0f %5.0f %5.0f\n", wait[0], wait[1], wait[2], wait[3]);
+    std::printf("reader core %d\n", g_reader_core.load());
+    shapes.keep_only({});
+    shapes.set_threaded_reads(0);
+    wait_for_start();
+}
+
 void wait_for_start() {
     std::printf("\nPress START to exit.\n");
     while (aptMainLoop()) {
@@ -535,9 +641,19 @@ int main() {
         romfs && fs::is_directory("romfs:/data", error) ? fs::path("romfs:/data") : fs::path(kRoot) / "data";
     fs::create_directories(fs::path(kRoot) / "SAVEGAME", error);
 
+    svcGetThreadPriority(&g_main_priority, CUR_THREAD_HANDLE);
+    hidScanInput();
+    const bool bench = (hidKeysHeld() & KEY_L) != 0;
+
     try {
         // SHAPES.FLX (40 MiB) does not fit beside the rest: read per map.
         Game game(data, fs::path(kRoot) / "SAVEGAME", {}, true);
+        game.set_profile_clock(now_us);
+        if (bench) {
+            bench_map_loads(game, data);
+            throw BenchOver{};
+        }
+        game.set_threaded_shape_reads(kShapeReaders, shape_reader_setup);
         game.set_config_file(fs::path(kRoot) / "CRUSADER.CFG");
         // Cutscenes fill the top screen's width, the top and bottom cut off.
         game.set_movies_fill_screen(true);
@@ -570,6 +686,11 @@ int main() {
         // Six save slots (and the autosave): the load and save screens then
         // fit the top screen at full size, with no scrolling.
         game.set_save_slots(6);
+        // The top screen's palette expansion on the second core, in the
+        // sound's thread there when it has one (the only thread a classic 3DS
+        // lets the game have on that core): declared first, so that it
+        // outlives that thread.
+        ctr::PictureWorker worker;
         // Destroyed before the game: its thread reads the game's mixer.
         std::unique_ptr<ctr::Audio> audio;
         if (game.audio()) {
@@ -580,6 +701,29 @@ int main() {
         BottomScreen bottom(game);
         game.set_loading_notice([&game] { show_loading(game); });
         if (audio && !audio->dsp_ok()) bottom.set_notice("No sound: run DSP1 once");
+        // The palette expansion on the second core, below the sound's thread
+        // there. Its share of that core is the sound's, asked for here when
+        // the sound did not.
+        Result core1_limit = 0;
+        if (gpu.ok()) {
+            if (audio && audio->on_core1()) {
+                worker.attach([](void* a) { static_cast<ctr::Audio*>(a)->wake(); }, audio.get());
+                audio->set_side_work(&ctr::PictureWorker::step_of, &worker);
+            } else if (R_SUCCEEDED(core1_limit = APT_SetAppCpuTimeLimit(kCore1Percent))) {
+                worker.start(std::min<s32>(0x3F, g_main_priority + 1));
+            }
+        }
+        if (!worker.running()) {
+            // Shown under the help, in menus: why the second core is not used,
+            // with the system's answer to a thread made there.
+            char why[64];
+            std::snprintf(why, sizeof why, "C1 g%d l%08lX s%d t%08lX", gpu.ok() ? 1 : 0,
+                          static_cast<unsigned long>(core1_limit), audio && audio->on_core1() ? 1 : 0,
+                          static_cast<unsigned long>(probe_core1_thread(g_main_priority + 1)));
+            bottom.set_notice(why);
+        }
+        int picture_mode = worker.running() ? kPictureCore1 : kPictureCore0;
+        bool picture_pending = false;  // the worker holds the last frame's picture, to show in this one
         std::string stats;
         Surface8 screen = Surface8::half(800, 480);
         // Stereoscopic 3D, on while the 3D slider is up only, so 2D costs
@@ -590,12 +734,14 @@ int main() {
         u32 last_frame = vblanks(), last_swap = last_frame;
         double fps_since = now_us();
         int frames = 0;
-        double update_us = 0, render_us = 0, present_us = 0, slowest_us = 0;
+        double update_us = 0, render_us = 0, present_us = 0, slowest_us = 0, expand_us = 0;
+        int expanded = 0;
         bool gpu_stall_shown = false;
-        // Diagnosis (slowdown by the water): render_view's phases and the
-        // items visited / drawn, averaged over the stats line's second.
-        game.set_profile_clock(now_us);
-        double visited_sum = 0, drawn_sum = 0;
+        // The last map change: its frame's update and its shapes' reading,
+        // shown instead of the frame times for a while.
+        std::size_t map_loads_seen = 0;
+        std::string map_line;
+        double map_line_until = 0;
         while (aptMainLoop()) {
             hidScanInput();
             const double t = now_us();
@@ -605,28 +751,59 @@ int main() {
             const double frame_us = played * kRefreshUs;
             controls.update();
             controls.touch(bottom.state());
+            if (hidKeysDown() & KEY_TOUCH) {
+                touchPosition touch;
+                hidTouchRead(&touch);
+                if (touch.py >= kModeTapTop && worker.running()) {
+                    picture_mode = (picture_mode + 1) % kPictureModes;
+                }
+            }
             game.update(static_cast<std::uint32_t>(frame_us));
             const double t_updated = now_us();
             if (game.quit_requested()) break;
+            const Game::MapLoad& map_load = game.last_map_load();
+            if (map_load.count != map_loads_seen) {
+                map_loads_seen = map_load.count;
+                if (map_load.read.shapes > 0) {
+                    char line[128];
+                    std::snprintf(line, sizeof line, "map%d %.2fs r%.2f p%.2f w%.2f %zuK n%zu c%d", map_load.map,
+                                  (t_updated - t) / 1e6, map_load.read.total_us / 1e6, map_load.read.parse_us / 1e6,
+                                  map_load.read.wait_us / 1e6, map_load.read.bytes / 1024, map_load.read.requests,
+                                  g_reader_core.load());
+                    map_line = line;
+                    map_line_until = t_updated + 20e6;
+                }
+            }
+            // A long update (a map change) leaves the picture held by the
+            // worker stale: this frame's is shown instead.
+            const bool long_update = t_updated - t > 100'000;
             const float slider = osGet3DSliderState();
             if ((slider > 0) != screen.has_depth()) {
                 if (slider > 0) screen.attach_depth(depth);
                 else screen.detach_depth();
                 gfxSet3D(slider > 0);
             }
-            RenderStats render_stats;
-            game.render(screen, &render_stats);
+            game.render(screen);
             const double t_rendered = now_us();
-            visited_sum += render_stats.visited;
-            drawn_sum += render_stats.drawn;
             // The picture: the left eye, and the right made from it in 3D,
             // through the GPU; by the CPU (top_screen.hpp) only without
             // citro3d or after the GPU stalled (docs/3ds/display.md).
+            // On the second core (PictureWorker), in 2D only, each frame shows
+            // the last frame's picture, expanded there meanwhile.
             const bool cpu_picture = !gpu.ok();
+            const bool on_core1 = !cpu_picture && picture_mode != kPictureCore0 && slider == 0;
             const Palette& palette = game.palette();
             const int w = screen.stored_width(), h = screen.stored_height();
+            const auto rows = [&](int y) { return screen.row(y); };
+            worker.wait();  // it writes the GPU's picture
+            if (picture_pending) {
+                expand_us += worker.last_us();
+                ++expanded;
+            }
             if (cpu_picture) ctr::draw_to_top_screen(screen, palette);
-            else gpu.draw(GFX_LEFT, w, h, 1, palette, [&](int y) { return screen.row(y); });
+            else if (on_core1 && picture_pending && !long_update) gpu.show(GFX_LEFT, w, h);
+            else gpu.draw(GFX_LEFT, w, h, 1, palette, rows);
+            picture_pending = false;
             if (slider > 0) {
                 // The shift is made on the CPU either way; only the right eye's
                 // conversion goes through the GPU.
@@ -647,6 +824,12 @@ int main() {
                 // through the CPU's cache.
                 gpu.finish();
                 GSPGPU_FlushDataCache(gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, nullptr, nullptr), 320 * 240 * 3);
+                // The GPU is done with its picture: this frame's goes to the
+                // worker, for the next frame.
+                if (on_core1 && gpu.ok()) {
+                    worker.submit(gpu.picture(), w, h, palette, rows);
+                    picture_pending = true;
+                }
             }
             if (gpu.stalled() && !gpu_stall_shown) {
                 // The GPU never finished this frame's picture: CPU from now on.
@@ -667,25 +850,29 @@ int main() {
             present_us += t_presented - t_rendered;
             slowest_us = std::max(slowest_us, frame_us);
             ++frames;
-            // Once a second: the frame rate, the slowest frame and the average
-            // time of each part (without the wait for the screen). Short
-            // labels: the line must fit 320 pixels.
+            // Once a second: the frame rate and the average time of each part
+            // (without the wait for the screen): update, render (draw), the
+            // pictures (both screens, p), the expansion on the second core
+            // (e, from its start to its end) and where it is made (m0: the
+            // game's core, m1: the second). After a map
+            // change, its times instead (map_line). Short labels: the line
+            // must fit 320 pixels.
             if (t - fps_since >= 1'000'000.0) {
                 const auto ms = [](double us, int n) { return n ? us / n / 1000.0 : 0.0; };
                 char line[128];
                 const Game::Profile& pr = game.profile();
-                std::snprintf(line, sizeof line, "%.1f u%.1f d%.1f L%.1f D%.1f O%.1f v%.0f n%.0f",
+                std::snprintf(line, sizeof line, "%.1f u%.1f d%.1f p%.1f e%.1f m%d L%.1f D%.1f",
                               frames * 1'000'000.0 / (t - fps_since), ms(update_us, frames), ms(render_us, frames),
-                              ms(pr.list_us, frames), ms(pr.draw_us, frames), ms(pr.overlay_us, frames),
-                              visited_sum / frames, drawn_sum / frames);
+                              ms(present_us, frames), ms(expand_us, expanded), picture_mode, ms(pr.list_us, frames),
+                              ms(pr.draw_us, frames));
                 game.reset_profile();
-                visited_sum = drawn_sum = 0;
-                stats = line;
-                frames = 0;
+                stats = t < map_line_until ? map_line : line;
+                frames = expanded = 0;
                 fps_since = t;
-                update_us = render_us = present_us = slowest_us = 0;
+                update_us = render_us = present_us = slowest_us = expand_us = 0;
             }
         }
+    } catch (const BenchOver&) {
     } catch (const std::exception& e) {
         consoleInit(GFX_BOTTOM, nullptr);
         std::printf("\nerror: %s\n", e.what());

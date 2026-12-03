@@ -328,8 +328,65 @@ in the same pass and an NPC off the map lies on screen).
 The scenery's 1.5 ms left is mostly the scan of all 4096 cells and the 255 NPC slots on
 every pass; computing the range of cells near the view directly would cut it further.
 
+## Map changes
+
+Measured 2026-12-03 on a classic 3DS, the game CIA with the movies (541 MB). At a map
+change the game reads the new map's shapes from RomFS (`prepare_shapes`) inside one
+update, behind the LOADING screen. Two things were tried to hide or shorten it.
+
+**Reading ahead is not possible in general.** Of the maps, only a handful have a teleport
+egg leading to another map (5, 14, 19, 25, 26, 60, 116, 141, 142, 160, 180, 239); the
+others change maps from usecode (mission ends, briefings), whose destination is only
+known when the change starts.
+
+**Reading on threads while parsing.** `ShapeCache::load` can read on reader threads (each
+on its own `FlexFile` handle, the shapes split by place in the file) while the game's
+thread parses what arrived (`Game::set_threaded_shape_reads`). The shapes are the same:
+`e2e/shape_stream_tests.cpp` plays the same frames with 0, 1 and 3 readers. The bench
+(L held when the game starts) reads 8 maps' shapes with nothing held, each way:
+
+| Map | KiB | Requests | 0 readers | 1 | 2 | bare reads (`fread`) |
+| --- | --- | -------- | --------- | - | - | -------------------- |
+| 1 | 5389 | 68 | 1516 | 1462 | 1394 | 1350 |
+| 3 | 4089 | 72 | 1352 | 1304 | 1242 | 1224 |
+| 5 | 4544 | 65 | 1358 | 1313 | 1263 | 1220 |
+| 7 | 5116 | 70 | 1470 | 1439 | 1350 | 1326 |
+| 9 | 6337 | 70 | 1601 | 1552 | 1487 | 1444 |
+| 13 | 3631 | 67 | 1203 | 1266 | 1142 | 1116 |
+| 15 | 3954 | 76 | 1353 | 1320 | 1286 | 1237 |
+| 19 | 4244 | 74 | 1440 | 1408 | 1357 | 1325 |
+| **total (ms)** | | | **11292** | **11064** | **10521** | **10241** |
+| parse (ms) | | | 313 | 347 | 334 | |
+
+(Times in ms. An earlier run with 4 readers gave 10623: no better than 2. "Bare reads"
+issue the same requests through an unbuffered C file and do nothing with the bytes.)
+
+- **Parsing is 3% of a map load**: overlapping it saves little (1 reader: 2%).
+- **Two reads at once save 7%**; four do not do better. The game uses two readers, just
+  above its own thread's priority (they ran on core 0).
+- **The reads are the floor.** With two readers a map loads within 3% of the bare
+  reads, so `ifstream` is not the cost. They run at about 3.6 MiB/s, 562 requests for
+  37 MiB, slower than the probe's model (8.4 s for the same) predicts.
+
+In the game, loading a save on map 1 (10.9 MiB, 77–78 requests): the update of that frame
+took 2.66 s with one reader and **2.55 s with two** (shapes read in 2.21 and 2.09 s,
+parsed in 0.12 s); the rest of the frame (about 0.45 s) is the save and the map itself.
+The bottom screen shows these after each map change (`map<n> <frame s> r p w <KiB> n`).
+
+What is left to shorten a map change is reading fewer bytes: keeping more shapes held
+between maps when memory allows, so that a map seen before, or shapes shared between
+maps, need no reading.
+
+## The second core
+
+Measured 2026-12-03: moving the top picture's palette expansion to the second core
+(`display.md`, "On the second core") takes 6.3 ms a frame off the game's thread
+(update + render + pictures: 25.3 → 18.9 ms standing on map 1), one frame of delay on
+the picture. Saves (`BackgroundWriter`) and the sound's mixing were already off the
+game's thread; the reads of a map change are on two reader threads (above, "Map
+changes"), which run on the first core: they mostly wait for the card.
+
 ## Next measurements
 
-- Time to read a map's shapes at a map change.
 - Reads from plain SD card files, for comparison with RomFS.
 - Audio mixing and movie decoding cost; the bench skips both.

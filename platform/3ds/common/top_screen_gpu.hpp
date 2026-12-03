@@ -94,6 +94,37 @@ public:
     // after the HOME menu, so a counter of the program's own would stop.
     static u32 vblanks() { return C3D_FrameCounter(0); }
 
+    // The palette as the expanded picture stores it: B, G, R.
+    using Bgr = std::array<std::array<u8, 3>, 256>;
+    static Bgr bgr(const Palette& palette) {
+        Bgr out;
+        for (int i = 0; i < 256; ++i) out[i] = {palette.colors[i].b, palette.colors[i].g, palette.colors[i].r};
+        return out;
+    }
+
+    // The w x h picture whose row y is row(y), every step-th pixel of it
+    // kept, expanded into `out` (rows of kTexW pixels, B, G, R): what show()
+    // gives the GPU when `out` is picture(). Touches nothing else, so another
+    // thread may run it.
+    template <class Row>
+    static void expand(u8* out, int w, int h, int step, const Bgr& bgr, Row row) {
+        w = std::min(w, kScreenW);
+        h = std::min(h, kScreenH);
+        for (int y = 0; y < h; ++y) {
+            const std::uint8_t* in = row(y);
+            u8* o = out + y * kTexW * 3;
+            for (int x = 0; x < w; ++x, o += 3) {
+                const auto& c = bgr[in[step * x]];
+                o[0] = c[0];
+                o[1] = c[1];
+                o[2] = c[2];
+            }
+        }
+    }
+    // The expanded picture's memory (linear, kTexW x kTexH, B, G, R).
+    u8* picture() { return linear_; }
+    static constexpr std::size_t kPictureBytes = std::size_t{512} * 256 * 3;
+
     // Starts showing the w x h picture whose row y is row(y), every step-th
     // pixel of it kept, centred in `eye`'s back buffer. The CPU expands it;
     // the GPU work is queued and runs while the caller goes on. The previous
@@ -103,21 +134,19 @@ public:
     void draw(gfx3dSide_t eye, int w, int h, int step, const Palette& palette, Row row) {
         finish();
         if (stalled_) return;
+        expand(linear_, w, h, step, bgr(palette), row);
+        GSPGPU_FlushDataCache(linear_, kTexW * kTexH * 3);
+        show(eye, w, h);
+    }
+
+    // Starts showing the w x h picture already expanded in picture() and
+    // flushed from the data cache, as draw() does. Nothing may write
+    // picture() until finish() returns.
+    void show(gfx3dSide_t eye, int w, int h) {
+        finish();
+        if (stalled_) return;
         w = std::min(w, kScreenW);
         h = std::min(h, kScreenH);
-        std::array<std::array<u8, 3>, 256> bgr;
-        for (int i = 0; i < 256; ++i) bgr[i] = {palette.colors[i].b, palette.colors[i].g, palette.colors[i].r};
-        for (int y = 0; y < h; ++y) {
-            const std::uint8_t* in = row(y);
-            u8* o = linear_ + y * kTexW * 3;
-            for (int x = 0; x < w; ++x, o += 3) {
-                const auto& c = bgr[in[step * x]];
-                o[0] = c[0];
-                o[1] = c[1];
-                o[2] = c[2];
-            }
-        }
-        GSPGPU_FlushDataCache(linear_, kTexW * kTexH * 3);
         if (w != quad_w_ || h != quad_h_) set_quad(w, h);
 
         C3D_FrameBegin(0);

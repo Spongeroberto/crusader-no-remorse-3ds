@@ -1,7 +1,11 @@
 #include "engine/world/render.hpp"
 
 #include <algorithm>
+#include <condition_variable>
+#include <exception>
+#include <mutex>
 #include <optional>
+#include <thread>
 
 namespace crusader {
 
@@ -59,17 +63,93 @@ const ShapeReach* ShapeCache::reach() {
 // @orig none: shapes read on request
 void ShapeCache::load(std::span<const std::uint16_t> shapes) {
     if (!file_) return;
+    const auto now = [this] { return clock_us_ ? clock_us_() : 0.0; };
+    const double start = now();
+    const std::size_t requests_before = file_->requests();
+    last_load_ = {};
     std::vector<std::size_t> wanted;
     for (std::uint16_t s : shapes) {
         if (s < entries_.size() && !entries_[s]) wanted.push_back(s);
     }
-    file_->read_many(wanted, [this](std::size_t s, std::vector<std::uint8_t> bytes) {
+    const auto parse = [&](std::size_t s, std::vector<std::uint8_t> bytes) {
+        const double t = now();
+        ++last_load_.shapes;
+        last_load_.bytes += bytes.size();
         add(static_cast<std::uint16_t>(s), std::move(bytes));
-    });
+        last_load_.parse_us += now() - t;
+    };
+    if (readers_ > 0 && !wanted.empty()) {
+        // Each reader hands over the bytes of its shapes as each request
+        // completes; this thread parses them meanwhile. Nothing else uses the
+        // files until the readers are joined.
+        const std::size_t readers = std::min<std::size_t>(static_cast<std::size_t>(readers_), wanted.size());
+        while (more_files_.size() + 1 < readers) more_files_.push_back(file_->reopen());
+        // Split in file order, into parts of about the same bytes.
+        std::sort(wanted.begin(), wanted.end(),
+                  [this](std::size_t a, std::size_t b) { return file_->offset(a) < file_->offset(b); });
+        std::size_t all_bytes = 0;
+        for (std::size_t s : wanted) all_bytes += file_->size(s);
+        std::vector<std::vector<std::size_t>> parts(readers);
+        std::size_t so_far = 0;
+        for (std::size_t s : wanted) {
+            const std::size_t part = std::min(readers - 1, all_bytes ? so_far * readers / all_bytes : 0);
+            parts[part].push_back(s);
+            so_far += file_->size(s);
+        }
+        std::mutex mutex;
+        std::condition_variable arrived;
+        std::vector<std::pair<std::size_t, std::vector<std::uint8_t>>> queue, taken;
+        std::size_t running = readers;
+        std::exception_ptr error;
+        std::vector<std::size_t> requests_before_more;
+        for (const FlexFile& f : more_files_) requests_before_more.push_back(f.requests());
+        std::vector<std::thread> threads;
+        for (std::size_t r = 0; r < readers; ++r) {
+            FlexFile& file = r == 0 ? *file_ : more_files_[r - 1];
+            threads.emplace_back([&, r, file_ptr = &file] {
+                if (reader_setup_) reader_setup_();
+                try {
+                    file_ptr->read_many(parts[r], [&](std::size_t s, std::vector<std::uint8_t> bytes) {
+                        std::lock_guard lock(mutex);
+                        queue.emplace_back(s, std::move(bytes));
+                        arrived.notify_one();
+                    });
+                } catch (...) {
+                    std::lock_guard lock(mutex);
+                    if (!error) error = std::current_exception();
+                }
+                std::lock_guard lock(mutex);
+                --running;
+                arrived.notify_one();
+            });
+        }
+        for (;;) {
+            {
+                const double t = now();
+                std::unique_lock lock(mutex);
+                arrived.wait(lock, [&] { return running == 0 || !queue.empty(); });
+                last_load_.wait_us += now() - t;
+                if (queue.empty()) break;  // every reader done, all parsed
+                taken.swap(queue);
+            }
+            for (auto& [s, bytes] : taken) parse(s, std::move(bytes));
+            taken.clear();
+        }
+        for (std::thread& t : threads) t.join();
+        for (std::size_t f = 0; f < requests_before_more.size(); ++f) {
+            last_load_.requests += more_files_[f].requests() - requests_before_more[f];
+        }
+        last_load_.readers = static_cast<int>(readers);
+        if (error) std::rethrow_exception(error);
+    } else {
+        file_->read_many(wanted, parse);
+    }
     // Empty entries are not read; remember them so get() does not try again.
     for (std::size_t s : wanted) {
         if (!entries_[s]) entries_[s] = std::make_unique<Entry>();
     }
+    last_load_.requests += file_->requests() - requests_before;
+    last_load_.total_us = now() - start;
 }
 
 // @orig none: shapes read on request
@@ -98,7 +178,9 @@ void ShapeCache::keep_only(std::span<const std::uint16_t> shapes) {
 ShapeCache::Stats ShapeCache::stats() const {
     std::size_t held = 0;
     for (const auto& e : entries_) held += e != nullptr;
-    return {held, bytes_, misses_, file_ ? file_->requests() : 0};
+    std::size_t requests = file_ ? file_->requests() : 0;
+    for (const FlexFile& f : more_files_) requests += f.requests();
+    return {held, bytes_, misses_, requests};
 }
 
 // @orig none: port addition, the No Regret moves

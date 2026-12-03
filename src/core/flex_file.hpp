@@ -19,6 +19,11 @@ public:
     std::size_t count() const { return index_.size(); }
     std::uint64_t file_size() const { return file_size_; }
     std::uint32_t size(std::size_t i) const { return i < index_.size() ? index_[i].size : 0; }
+    // Where entry i starts in the file (0 when empty or out of range).
+    std::uint32_t offset(std::size_t i) const { return i < index_.size() ? index_[i].offset : 0; }
+    // Another handle on the same file, with the index already read: two
+    // threads can read the file at once, each through its own handle.
+    FlexFile reopen() const;
 
     // One entry, empty when it is empty or out of range.
     std::vector<std::uint8_t> read(std::size_t i);
@@ -31,6 +36,15 @@ public:
     void read_many(std::span<const std::size_t> entries,
                    const std::function<void(std::size_t entry, std::vector<std::uint8_t> bytes)>& out,
                    std::size_t max_gap = 64 * 1024, std::size_t max_request = 1024 * 1024);
+
+    // The requests read_many issues for `entries`: file spans (offset, size),
+    // in file order.
+    struct Span {
+        std::uint32_t offset;
+        std::size_t size;
+    };
+    std::vector<Span> plan(std::span<const std::size_t> entries, std::size_t max_gap = 64 * 1024,
+                           std::size_t max_request = 1024 * 1024) const;
 
     // File reads issued so far.
     std::size_t requests() const { return requests_; }
