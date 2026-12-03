@@ -379,6 +379,8 @@ add_executable(shape_stream_tests e2e/shape_stream_tests.cpp)
 target_link_libraries(shape_stream_tests PRIVATE crusader_game)
 add_executable(background_save_tests e2e/background_save_tests.cpp)
 target_link_libraries(background_save_tests PRIVATE crusader_game)
+add_executable(resume_tests e2e/resume_tests.cpp)
+target_link_libraries(resume_tests PRIVATE crusader_game)
 
 add_executable(display_list_tests e2e/display_list_tests.cpp)
 target_link_libraries(display_list_tests PRIVATE crusader_game)
@@ -398,7 +400,7 @@ target_include_directories(game_tests PRIVATE e2e tests)
 target_compile_definitions(game_tests PRIVATE CRUSADER_TEST_SAVES="${CRUSADER_TEST_SAVES_DIR}")
 
 if(CRUSADER_GAME_DATA_TESTS)
-    foreach(t core_data_tests shape_draw_tests shape_stream_tests background_save_tests half_render_tests display_list_tests world_data_tests audio_data_tests editor_data_tests generator_data_tests game_tests)
+    foreach(t core_data_tests shape_draw_tests shape_stream_tests background_save_tests resume_tests half_render_tests display_list_tests world_data_tests audio_data_tests editor_data_tests generator_data_tests game_tests)
         add_test(NAME ${t} COMMAND ${t} ${CRUSADER_DATA_DIR})
     endforeach()
     # Crusader: No Limit missions built from the rooms of map 1 (mission.hpp).

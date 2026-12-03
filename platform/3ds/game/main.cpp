@@ -504,6 +504,80 @@ void show_loading(const Game& game) {
     gspWaitForVBlank();
 }
 
+// Quick resume (docs/3ds/quick-resume.md): the game is saved for resuming
+// when it stops running (the lid closed, the HOME Menu, which the POWER
+// button opens too, or the end of the program) and the next start continues
+// from there. Every APT hook runs on this thread, inside aptMainLoop, between
+// two frames, and the system waits for it: the console sleeps only once
+// ONSLEEP returned, the HOME Menu shows only once ONSUSPEND did. Back in the
+// game (ONWAKEUP, ONRESTORE) the file is removed: it only ever holds the
+// moment the game stopped, never one played past.
+class QuickResume {
+public:
+    QuickResume(Game& game, std::filesystem::path path, std::filesystem::path log)
+        : game_(game), path_(std::move(path)), log_(std::move(log)) {
+        aptHook(&cookie_, on_apt, this);
+    }
+    ~QuickResume() { aptUnhook(&cookie_); }
+    QuickResume(const QuickResume&) = delete;
+    QuickResume& operator=(const QuickResume&) = delete;
+
+    // Saved for resuming, unless the file already holds this moment (the
+    // HOME Menu, then "close"). `why` goes to the log with the time taken.
+    void save(const char* why) {
+        if (saved_) return;
+        saved_ = true;
+        const double t = now_us();
+        const char* kind = game_.resume_is_exact() ? "this moment" : "the last save";
+        try {
+            if (!game_.write_resume(path_)) kind = "nothing";
+        } catch (const std::exception&) {
+            kind = "failed";
+        }
+        // One line, read at the next start (resumed_line): what was saved
+        // and how long it took.
+        if (FILE* f = std::fopen(log_.c_str(), "w")) {
+            std::fprintf(f, "%s: %s in %.0f ms", why, kind, (now_us() - t) / 1000.0);
+            std::fclose(f);
+        }
+    }
+    // Back in the game: the file is played past.
+    void drop() {
+        if (!saved_) return;
+        saved_ = false;
+        std::error_code error;
+        std::filesystem::remove(path_, error);
+    }
+
+    // The line save() wrote when the resumed game stopped.
+    static std::string resumed_line(const std::filesystem::path& log) {
+        std::string line;
+        if (FILE* f = std::fopen(log.c_str(), "r")) {
+            char buffer[96] = {};
+            if (std::fgets(buffer, sizeof buffer, f)) line = buffer;
+            std::fclose(f);
+        }
+        return line;
+    }
+
+private:
+    static void on_apt(APT_HookType hook, void* param) {
+        auto* self = static_cast<QuickResume*>(param);
+        switch (hook) {
+        case APTHOOK_ONSLEEP: self->save("lid"); break;
+        case APTHOOK_ONSUSPEND: self->save("HOME"); break;
+        case APTHOOK_ONWAKEUP:
+        case APTHOOK_ONRESTORE: self->drop(); break;
+        default: break;  // ONEXIT comes after main returns: the end of the loop saves
+        }
+    }
+
+    Game& game_;
+    std::filesystem::path path_, log_;
+    aptHookCookie cookie_{};
+    bool saved_ = false;  // the file holds the game as it is now
+};
+
 void wait_for_start() {
     std::printf("\nPress START to exit.\n");
     while (aptMainLoop()) {
@@ -560,7 +634,13 @@ int main() {
         game.config().toggle_run = false;
         game.set_hold_to_aim(true);        // only R aims: a stopped run does not
         game.set_menu_quit_shown(false);   // HOME closes the game; before the start-up menu
-        game.start_up();
+        // A game stopped by the lid, the HOME Menu or the end of the program
+        // continues where it was, without the movies and menus
+        // (QuickResume); else the start-up.
+        const fs::path resume_file = fs::path(kRoot) / "SAVEGAME" / "RESUME";
+        const fs::path resume_log = fs::path(kRoot) / "resume.txt";
+        const bool resume_found = fs::exists(resume_file, error);
+        if (!resume_found) game.start_up();
         game.set_cursor_drawn(false);  // no pointer: menus are played with keys
         game.set_status_bar_drawn(false);  // the bottom screen shows it
         game.set_overlay_zoom(true);  // computers, keypads, dialogs and the save screens at full size, readable
@@ -581,6 +661,22 @@ int main() {
         game.set_loading_notice([&game] { show_loading(game); });
         if (audio && !audio->dsp_ok()) bottom.set_notice("No sound: run DSP1 once");
         std::string stats;
+        // For the first seconds after a resume, the stats line says how the
+        // game was saved when it stopped (QuickResume::save).
+        std::string resumed;
+        if (resume_found) {
+            try {
+                game.load_resume(resume_file);
+                resumed = "resumed, " + QuickResume::resumed_line(resume_log);
+            } catch (const std::exception& e) {
+                // Damaged or unreadable (load_resume removed it): the start-up.
+                game.start_up();
+                resumed = std::string("resume failed: ") + e.what();
+            }
+            stats = resumed.substr(0, 52);
+        }
+        QuickResume quick_resume(game, resume_file, resume_log);
+        int resumed_seconds = resumed.empty() ? 0 : 10;
         Surface8 screen = Surface8::half(800, 480);
         // Stereoscopic 3D, on while the 3D slider is up only, so 2D costs
         // nothing: the depth of each pixel is written as the scene is drawn,
@@ -680,12 +776,16 @@ int main() {
                               visited_sum / frames, drawn_sum / frames);
                 game.reset_profile();
                 visited_sum = drawn_sum = 0;
-                stats = line;
+                stats = resumed_seconds > 0 ? resumed.substr(0, 52) : std::string(line);
+                if (resumed_seconds > 0) --resumed_seconds;
                 frames = 0;
                 fps_since = t;
                 update_us = render_us = present_us = slowest_us = 0;
             }
         }
+        // Closed from the HOME Menu (already saved there), or the program's
+        // own end.
+        quick_resume.save("exit");
     } catch (const std::exception& e) {
         consoleInit(GFX_BOTTOM, nullptr);
         std::printf("\nerror: %s\n", e.what());

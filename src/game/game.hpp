@@ -164,6 +164,28 @@ public:
         if (save_writer_) save_writer_->wait();
     }
 
+    // Port addition, quick resume (docs/3ds/quick-resume.md): the saved game
+    // to continue from if the game stopped now, as bytes. This moment's, as
+    // a quick save would hold it, when a game runs, no movie plays and the
+    // player is controlled and alive (resume_is_exact); a menu, message or
+    // screen open then is closed by the load and the script that opened it
+    // dropped, as every load drops the processes. Otherwise the last saved
+    // game this session wrote or loaded; empty when there is none (no game
+    // started, or a new one not saved yet).
+    std::vector<std::uint8_t> resume_state();
+    bool resume_is_exact() const;
+    // Writes resume_state() to `path`, whole or not at all
+    // (write_file_replacing), or removes `path` when there is nothing to
+    // resume, so that an older moment never comes back. True if written.
+    bool write_resume(const std::filesystem::path& path);
+    // Loads the resume file `path`: removed first, so that a load that
+    // crashes is not tried again at the next start, then loaded as a saved
+    // game, and a label says so on the view for a moment.
+    void load_resume(const std::filesystem::path& path);
+    // The name of an exact resume's save (entry 9); a fallback keeps the
+    // name of the save it copies.
+    static constexpr const char* kResumeName = "QUICK RESUME";
+
     // Port addition (F12, a before / after): the game drawn as the original
     // draws it, the picture's enhancements (smooth scaling, 3D lighting,
     // laser sight, impact and blood marks, casings, glass debris) hidden but
@@ -603,6 +625,12 @@ private:
     std::unique_ptr<BackgroundWriter> save_writer_;  // set_background_saves
     // The saved game save_game writes, as bytes.
     std::vector<std::uint8_t> saved_game(int slot);
+    // Same, under the name `name` (entry 9).
+    std::vector<std::uint8_t> saved_game_named(const std::string& name);
+    // load_save_file's work, from the save's bytes.
+    void load_saved_game(std::vector<std::uint8_t> bytes, const std::string& name);
+    // The last saved game written or loaded (quick resume's fallback).
+    std::vector<std::uint8_t> last_save_;
     GameConfig config_;
     std::filesystem::path config_file_;
     std::unique_ptr<Audio> audio_;  // kept across loads, as the sound driver
@@ -719,6 +747,7 @@ private:
     std::uint32_t autosave_icon_us_ = 0;  // what is left of the floppy disk's display
     bool original_view_ = false;          // F12: the display enhancements hidden (toggle_original_view)
     std::uint32_t view_label_us_ = 0;     // what is left of the display of its label
+    std::string view_label_;              // the label: the view F12 chose, or that the game resumed
     std::vector<std::uint8_t> floppy_;    // its palette indices (0xFF: transparent), built when first drawn
     int pending_load_ = 0;             // save to load at the next update (1-based)
     int pending_new_game_ = 0;         // difficulty of a new game to start at the next update
