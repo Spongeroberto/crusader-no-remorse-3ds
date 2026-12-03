@@ -39,7 +39,7 @@ AccessControlInfo:
   # Both cores: threads on core 1 (the sound, the top screen's palette
   # expansion) are refused with core 0 alone, on the console only (the
   # emulator lets them run). MaxCpu bounds the share of core 1 the game may
-  # ask for (APT_SetAppCpuTimeLimit), 80% at most on a classic 3DS.
+  # ask for (APT_SetAppCpuTimeLimit, 30% asked), 80% at most on a classic 3DS.
   AffinityMask                  : 3
   Priority                      : 16
   MaxCpu                        : 80

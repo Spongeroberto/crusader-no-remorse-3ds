@@ -69,12 +69,15 @@ void shape_reader_setup() {
     g_reader_core = svcGetProcessorID();
 }
 
-// Where the top screen's palette is expanded, changed by a tap at the bottom
-// of the touch screen (under the equipment): on the game's core, or on the
-// second one (PictureWorker) with the system's share of it at 30% (as the
-// sound asks) or 80% (the most a classic 3DS lends).
-enum PictureMode : int { kPictureCore0, kPictureCore1, kPictureCore1Wide, kPictureModes };
-constexpr u32 kCore1Percent = 30, kCore1WidePercent = 80;
+// Where the top screen's palette is expanded: on the second core
+// (PictureWorker), one frame behind, when it can be; on the game's core in 3D
+// or without the second core. A tap at the bottom of the touch screen (under
+// the equipment) switches between the two, to compare them. The share of the
+// second core stays at the sound's 30%: at 80% the system's services there
+// (GSP among them) slowed the game's thread more than the expansion gained
+// (docs/3ds/display.md, "On the second core").
+enum PictureMode : int { kPictureCore0, kPictureCore1, kPictureModes };
+constexpr u32 kCore1Percent = 30;
 constexpr int kModeTapTop = 222;  // touch screen rows from here down: below the equipment and the help
 
 
@@ -753,7 +756,6 @@ int main() {
                 hidTouchRead(&touch);
                 if (touch.py >= kModeTapTop && worker.running()) {
                     picture_mode = (picture_mode + 1) % kPictureModes;
-                    APT_SetAppCpuTimeLimit(picture_mode == kPictureCore1Wide ? kCore1WidePercent : kCore1Percent);
                 }
             }
             game.update(static_cast<std::uint32_t>(frame_us));
@@ -852,7 +854,7 @@ int main() {
             // (without the wait for the screen): update, render (draw), the
             // pictures (both screens, p), the expansion on the second core
             // (e, from its start to its end) and where it is made (m0: the
-            // game's core, m1 and m2: the second at 30% and 80%). After a map
+            // game's core, m1: the second). After a map
             // change, its times instead (map_line). Short labels: the line
             // must fit 320 pixels.
             if (t - fps_since >= 1'000'000.0) {
