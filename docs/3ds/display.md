@@ -144,3 +144,41 @@ may carry some bias.
 The 3D slider works on the console too (the right eye through the GPU), and so does
 resuming from the HOME menu (the refresh count from citro3d's VBlank0 callback, which
 citro3d sets again on resume).
+
+## On the second core
+
+**Decision (2026-12-03): the top picture's palette expansion runs on the second core,
+one frame behind** (`platform/3ds/common/picture_worker.hpp`). After drawing a frame the
+game copies its picture (400×240 bytes) and palette to the worker and goes on; the
+second core expands it into the GPU's picture and flushes it from the data cache while
+the game updates and draws the next frame, which then queues it for the GPU. In 3D, or
+without the second core, the game's thread expands it as before, and a tap at the very
+bottom of the touch screen switches between the two (`m1` / `m0` on the stats line).
+
+- **One thread on the second core.** A classic 3DS lets the game have one thread there,
+  the sound's (`ctr_audio.hpp`): a second, even a bare one, is refused with `0xE0A01839`
+  (invalid state; measured with the sound's thread running). So the sound's thread does
+  the expansion too, 16 rows at a time between its refills (`Audio::set_side_work`);
+  the music did not hitch. The emulator (Lime3DS) allows a second thread, so this only
+  showed on the console.
+- **The CIA must allow the second core**: `AffinityMask: 3` in `app.rsf` (it was 1,
+  core 0 only, which the emulator does not check).
+- **Cost:** the picture is shown one frame (33 ms) after the game state it shows.
+
+**On a classic 3DS (2026-12-03),** standing still on map 1 in play, each mode for a few
+seconds (ms per frame; `p` is both screens' pictures on the game's thread, the GPU's
+wait included; `e` the expansion on the second core, start to end):
+
+| Mode | fps | update | render | `p` | `e` |
+| ---- | --- | ------ | ------ | --- | --- |
+| game's core (`m0`) | 28.9 | 1.2 | 13.6 | 10.5 | |
+| second core, 30% (`m1`) | 29.4 | 1.1 | 13.6 | **4.2** | 15.1 |
+| second core, 80% | 27.9 | 1.2 | 13.7 | 11.0 | 18.5 |
+
+**The game's thread saves 6.3 ms a frame** (25.3 → 18.9 ms of work). In this light scene
+the frame rate barely moves, as it was near 30 already; in a heavy one (render about
+24 ms) the old way needs about 36 ms a frame, under 30 fps, the new one about 29 ms.
+The expansion takes 15 ms on the second core, inside a 33 ms frame. **Lending the game
+80% of that core made things worse:** the system's services there (GSP, which takes the
+game's GPU commands and cache flushes, among them) get less time, and the game's thread
+waits for them. The game asks for 30%, as the sound did.

@@ -8,6 +8,10 @@
 // NDSP needs the console's DSP firmware at sdmc:/3ds/dspfirm.cdc (dumped once
 // with the DSP1 homebrew, a step of the usual Luma3DS setup); without it ok()
 // is false and the game runs silent.
+//
+// A classic 3DS lets an application have one thread on the second core
+// (a second is refused: "invalid state", measured 2026-12-03), so this thread
+// also takes other short work there between refills (set_side_work).
 
 #include "engine/audio/asylum_mixer.hpp"
 
@@ -84,6 +88,17 @@ public:
     bool dsp_ok() const { return ndsp_; }
     bool on_core1() const { return on_core1_; }
 
+    // Port only: `work(arg)` is called on this thread whenever the wave
+    // buffers are full, in slices: it does a little and returns true while
+    // more is left, so that a refill is never late behind it. wake() starts
+    // it after new work was given to it.
+    using SideWork = bool (*)(void* arg);
+    void set_side_work(SideWork work, void* arg) {
+        side_arg_ = arg;
+        side_work_.store(work, std::memory_order_release);
+    }
+    void wake() { LightEvent_Signal(&wake_); }
+
 private:
     static constexpr int kChannel = 0;
     static constexpr std::size_t kBuffers = 4;
@@ -105,6 +120,8 @@ private:
                 DSP_FlushDataCache(buffer.data_pcm16, kSamples * sizeof(std::int16_t));
                 ndspChnWaveBufAdd(kChannel, &buffer);
             }
+            const SideWork work = audio->side_work_.load(std::memory_order_acquire);
+            if (work && work(audio->side_arg_)) continue;  // the refills first, then the next slice
             LightEvent_Wait(&audio->wake_);
         }
     }
@@ -117,6 +134,8 @@ private:
     LightEvent wake_{};
     Thread thread_ = nullptr;
     std::atomic<bool> quit_{false};
+    std::atomic<SideWork> side_work_{nullptr};
+    void* side_arg_ = nullptr;
 };
 
 }  // namespace crusader::ctr

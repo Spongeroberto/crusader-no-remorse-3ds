@@ -107,6 +107,24 @@ public:
     // game shows nothing itself: the reads happen within update().
     static constexpr std::size_t kLoadingNoticeShapes = 32;
     void set_loading_notice(std::function<void()> shown) { loading_notice_ = std::move(shown); }
+    // Port only, with stream_shapes: a map's shapes are read on `readers`
+    // threads while this one parses them (ShapeCache::set_threaded_reads);
+    // `setup` runs first on each.
+    void set_threaded_shape_reads(int readers, std::function<void()> setup = {}) {
+        shapes_.set_threaded_reads(readers, std::move(setup));
+    }
+    // Port only: the shapes map `map` brings (its fixed items and their
+    // globs), sorted; prepare_shapes adds those of the items in the world.
+    std::vector<std::uint16_t> map_shapes(int map) const;
+    // Port only, with stream_shapes: the last map's shapes read
+    // (prepare_shapes), timed by the profiling clock when it is set.
+    struct MapLoad {
+        int map = 0;
+        std::size_t count = 0;       // map loads so far
+        double total_us = 0;         // choosing, dropping and reading the shapes
+        ShapeCache::LoadStats read;  // the reading
+    };
+    const MapLoad& last_map_load() const { return map_load_; }
 
     // Port only, for measuring on slow hardware: time spent in the main
     // phases of update and render, in microseconds, summed over every frame
@@ -121,7 +139,10 @@ public:
         double draw_us = 0;     // the display list drawn
         double overlay_us = 0;  // sprites, selection, status bar, pickups
     };
-    void set_profile_clock(std::function<double()> clock_us) { profile_clock_ = std::move(clock_us); }
+    void set_profile_clock(std::function<double()> clock_us) {
+        shapes_.set_clock(clock_us);
+        profile_clock_ = std::move(clock_us);
+    }
     const Profile& profile() const { return profile_; }
     void reset_profile() { profile_ = {}; }
 
@@ -644,6 +665,7 @@ private:
     // Rebuilt by each load, in this order (the machine refers to the kernel,
     // the intrinsics to the world).
     std::function<void()> loading_notice_;  // set_loading_notice
+    MapLoad map_load_;
     std::unique_ptr<Kernel> kernel_;
     std::unique_ptr<UCMachine> machine_;
     std::unique_ptr<World> world_;

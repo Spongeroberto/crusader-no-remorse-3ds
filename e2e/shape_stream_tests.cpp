@@ -1,13 +1,16 @@
 // Checks that streamed shapes (Game's stream_shapes) play exactly like
 // SHAPES.FLX read whole: two games get the same input, frame by frame, and
 // must draw the same pictures, through two map changes that free the old
-// map's shapes and read the new map's. Needs the original data (data/, not in
+// map's shapes and read the new map's. Run three times: the streamed game
+// reading on the calling thread, then on one and on three threads of their
+// own while it parses (set_threaded_shape_reads). Needs the original data (data/, not in
 // the repository) but no saved games: runs locally only.
 // Usage: shape_stream_tests <data_dir>   (skips with exit code 0 when data is absent)
 
 #include "engine/world/world.hpp"
 #include "game/game.hpp"
 
+#include <chrono>
 #include <cstdio>
 #include <exception>
 #include <filesystem>
@@ -32,9 +35,11 @@ struct Pair {
     Surface8 a{Game::kScreenWidth, Game::kScreenHeight}, b{Game::kScreenWidth, Game::kScreenHeight};
     int frame = 0, compared = 0, differing = 0;
 
-    explicit Pair(const std::filesystem::path& data)
+    Pair(const std::filesystem::path& data, int readers)
         : whole(data, std::filesystem::temp_directory_path() / "crusader-shape-stream-whole"),
-          streamed(data, std::filesystem::temp_directory_path() / "crusader-shape-stream-streamed", {}, true) {}
+          streamed(data, std::filesystem::temp_directory_path() / "crusader-shape-stream-streamed", {}, true) {
+        streamed.set_threaded_shape_reads(readers);
+    }
 
     template <class Fn>
     void both(Fn&& fn) {
@@ -66,8 +71,14 @@ std::optional<FixedRecord> landing(const std::filesystem::path& data, int map) {
     return std::nullopt;
 }
 
-void run(const std::filesystem::path& data) {
-    Pair p(data);
+void run(const std::filesystem::path& data, int readers) {
+    std::printf("reader threads: %d\n", readers);
+    Pair p(data, readers);
+    // The map loads' report (last_map_load) is timed with the profiling clock.
+    const auto start = std::chrono::steady_clock::now();
+    p.streamed.set_profile_clock([start] {
+        return std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count();
+    });
     // The loading notice (set_loading_notice): only where shapes are read per map.
     int notices = 0, whole_notices = 0;
     p.streamed.set_loading_notice([&] { ++notices; });
@@ -110,6 +121,13 @@ void run(const std::filesystem::path& data) {
     check(p.streamed.world().current_map() == first_map, "the player is back on the first map");
     for (int i = 0; i < 300; ++i) p.step("back on the first map");
     const auto third = p.streamed.shape_stats();
+    const Game::MapLoad& load = p.streamed.last_map_load();
+    std::printf("  last map load: map %d, %zu shapes, %zu KiB, %zu requests, %.1f ms (parse %.1f, wait %.1f)\n",
+                load.map, load.read.shapes, load.read.bytes / 1024, load.read.requests, load.total_us / 1000,
+                load.read.parse_us / 1000, load.read.wait_us / 1000);
+    check(load.map == first_map && load.count >= 3 && load.read.shapes > 200, "the map loads are reported");
+    check(load.total_us > 0 && load.read.total_us <= load.total_us, "the map loads are timed");
+    check(load.read.readers == readers, "the shapes are read on the threads asked for");
     check(notices == notices_second + 1, "the way back (over 200 shapes to read) is noticed");
     check(whole_notices == 0, "no notice when SHAPES.FLX is held whole");
 
@@ -135,7 +153,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     try {
-        run(data);
+        for (int readers : {0, 1, 3}) run(data, readers);
     } catch (const std::exception& e) {
         std::fprintf(stderr, "FAIL: %s\n", e.what());
         ++failures;
