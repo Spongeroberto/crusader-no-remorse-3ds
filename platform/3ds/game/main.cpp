@@ -683,6 +683,11 @@ int main() {
         // Six save slots (and the autosave): the load and save screens then
         // fit the top screen at full size, with no scrolling.
         game.set_save_slots(6);
+        // The top screen's palette expansion on the second core, in the
+        // sound's thread there when it has one (the only thread a classic 3DS
+        // lets the game have on that core): declared first, so that it
+        // outlives that thread.
+        ctr::PictureWorker worker;
         // Destroyed before the game: its thread reads the game's mixer.
         std::unique_ptr<ctr::Audio> audio;
         if (game.audio()) {
@@ -696,23 +701,22 @@ int main() {
         // The palette expansion on the second core, below the sound's thread
         // there. Its share of that core is the sound's, asked for here when
         // the sound did not.
-        ctr::PictureWorker worker;
         Result core1_limit = 0;
         if (gpu.ok()) {
-            if (!(audio && audio->on_core1())) core1_limit = APT_SetAppCpuTimeLimit(kCore1Percent);
-            // Below the sound's thread on that core, else at its priority.
-            if (R_SUCCEEDED(core1_limit) && !worker.start(std::min<s32>(0x3F, g_main_priority + 1))) {
-                worker.start(std::max<s32>(0x18, g_main_priority - 1));
+            if (audio && audio->on_core1()) {
+                worker.attach([](void* a) { static_cast<ctr::Audio*>(a)->wake(); }, audio.get());
+                audio->set_side_work(&ctr::PictureWorker::step_of, &worker);
+            } else if (R_SUCCEEDED(core1_limit = APT_SetAppCpuTimeLimit(kCore1Percent))) {
+                worker.start(std::min<s32>(0x3F, g_main_priority + 1));
             }
         }
         if (!worker.running()) {
             // Shown under the help, in menus: why the second core is not used,
-            // with the system's answer to a bare thread made there.
+            // with the system's answer to a thread made there.
             char why[64];
-            std::snprintf(why, sizeof why, "C1 g%d l%08lX s%d t%08lX p%lX", gpu.ok() ? 1 : 0,
+            std::snprintf(why, sizeof why, "C1 g%d l%08lX s%d t%08lX", gpu.ok() ? 1 : 0,
                           static_cast<unsigned long>(core1_limit), audio && audio->on_core1() ? 1 : 0,
-                          static_cast<unsigned long>(probe_core1_thread(g_main_priority + 1)),
-                          static_cast<unsigned long>(g_main_priority));
+                          static_cast<unsigned long>(probe_core1_thread(g_main_priority + 1)));
             bottom.set_notice(why);
         }
         int picture_mode = worker.running() ? kPictureCore1 : kPictureCore0;
