@@ -103,9 +103,9 @@ On a classic 3DS (2026-12-03), each resumed as described: the lid closed in a fi
 then the game played on and closed from the HOME Menu (resumed where HOME was pressed,
 not where the lid closed); the HOME Menu in play; the HOME Menu on a keypad's screen
 (back in front of the keypad, usable); the HOME Menu during a cutscene (`RESUMED FROM
-THE LAST SAVE`); and the HOME Menu at the start-up menu (the normal start-up). The
-times of the writes were not noted yet; `resume.txt` and the stats line after a resume
-give them.
+THE LAST SAVE`); and the HOME Menu at the start-up menu (the normal start-up). A
+write took 148 ms (the stats line after a resume, read from `resume.txt`), the time an
+autosave takes on the SD card: well within what the lid and the HOME Menu wait for.
 
 ## Consequences
 
