@@ -12,8 +12,9 @@
 #     UNIQUE_ID <0xNNNNN>       distinct per CIA, so builds install side by side
 #     [SYSTEM_MODE 64MB|80MB|96MB]
 #     [DATA <folder>]           game data to bundle in RomFS as romfs:/data,
-#     [MOVIES])                 with the movies (FLICS, about 450 MB) when
+#     [MOVIES]                  with the movies (FLICS, about 450 MB) when
 #                               given, else without them
+#     [ROMFS_FILES <file>...])  without DATA: files put at the RomFS's root
 #
 # A CIA built with DATA holds the user's own copy of the game: it is for their
 # console only. Its file name says so, and build folders are git-ignored.
@@ -40,7 +41,7 @@ macro(crusader_host_tools)
 endmacro()
 
 function(crusader_add_cia name)
-    cmake_parse_arguments(PARSE_ARGV 1 CIA "MOVIES" "ELF;TITLE;DESCRIPTION;PRODUCT_CODE;UNIQUE_ID;SYSTEM_MODE;DATA" "")
+    cmake_parse_arguments(PARSE_ARGV 1 CIA "MOVIES" "ELF;TITLE;DESCRIPTION;PRODUCT_CODE;UNIQUE_ID;SYSTEM_MODE;DATA" "ROMFS_FILES")
     if(NOT CIA_SYSTEM_MODE)
         set(CIA_SYSTEM_MODE 64MB)
     endif()
@@ -104,8 +105,11 @@ function(crusader_add_cia name)
         set(output "${CMAKE_CURRENT_BINARY_DIR}/${name}.cia")
         add_custom_command(
             OUTPUT "${dir}/romfs.stamp"
+            COMMAND "${CMAKE_COMMAND}" -E rm -rf "${romfs}"
             COMMAND "${CMAKE_COMMAND}" -E make_directory "${romfs}"
+            COMMAND "${CMAKE_COMMAND}" -E copy ${CIA_ROMFS_FILES} "${romfs}"
             COMMAND "${CMAKE_COMMAND}" -E touch "${dir}/romfs.stamp"
+            DEPENDS ${CIA_ROMFS_FILES}
             VERBATIM
         )
     endif()
