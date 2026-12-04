@@ -762,10 +762,13 @@ public:
     }
     bool stick_moves() const { return stick_moves_; }
     // Port addition, for a hold-to-aim button (the 3DS's R): the aiming mode
-    // is the button's alone, so a run that stops (action 0x27) does not enter
-    // it at its end as the original does (ActorAnimProcess::on_terminate).
+    // is the button's alone. enter_aim_mode does nothing while the button is
+    // up (aim_held false), so the stop of a run, the combat stance after it,
+    // a blocked step or a shot do not enter it as the original does.
     void set_hold_to_aim(bool on) { hold_to_aim_ = on; }
     bool hold_to_aim() const { return hold_to_aim_; }
+    void set_aim_held(bool on) { aim_held_ = on; }
+    bool aim_held() const { return aim_held_; }
     // Port addition, with stick_moves: `id` has just been put (dx, dy, dz)
     // away from where it was drawn (ANIMPRIM.C 016F moves the controlled NPC
     // aside up to 80 units at once). It is drawn there still, then back at
@@ -972,6 +975,7 @@ private:
     bool fix_original_bugs_ = false;
     bool stick_moves_ = false;
     bool hold_to_aim_ = false;
+    bool aim_held_ = false;
     struct Glide {
         ObjId id = 0;
         std::int32_t dx = 0, dy = 0, dz = 0;  // from the place to where the glide starts

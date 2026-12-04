@@ -1325,6 +1325,7 @@ void Game::update(std::uint32_t elapsed_us) {
         world_->set_fix_original_bugs(config_.fix_original_bugs);
         world_->set_stick_moves(config_.directional_move);
         world_->set_hold_to_aim(hold_to_aim_);
+        world_->set_aim_held(aim_stick_);
     }
     // The right stick aims for whichever NPC is controlled (a robot taken over
     // too), with the fire key's conditions (CombatControl::handle_key): not

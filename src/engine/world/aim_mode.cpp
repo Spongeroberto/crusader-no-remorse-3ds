@@ -206,6 +206,8 @@ void enter_aim_mode(Kernel& kernel, World& world, const AnimDat& anims) {
     GameState::Aim& aim = world.state.aim;
     const Item* npc = world.get(world.state.controlled_npc);
     if (aim.turns != 0 || !npc || npc->shape == kNoAimShape) return;
+    // Port addition (World::hold_to_aim): only the held button aims.
+    if (world.hold_to_aim() && !world.aim_held()) return;
     aim.crosshair_dirty = true;
     if (aim.active || aim.no_stand) return;
     aim.marked_dir = 0x10;

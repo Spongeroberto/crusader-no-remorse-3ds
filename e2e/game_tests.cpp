@@ -4678,8 +4678,9 @@ void test_stick_aim_floor_below(const std::filesystem::path& data) {
 }
 
 // Port addition (World::hold_to_aim): the stop of a run (0x27) enters the
-// aiming mode at its end, as in the original (1158:2E66), unless the aiming
-// mode is a held button's (the 3DS's R): the crosshair then stays away.
+// aiming mode at its end, as in the original (1158:2E66), and so does the
+// combat stance (4), unless the aiming mode is a held button's (the 3DS's R)
+// and it is up: the crosshair then stays away.
 void test_run_stop_hold_to_aim(const std::filesystem::path& data) {
     for (const bool hold : {false, true}) {
         Game game(data, test_saves(data));
@@ -4695,6 +4696,11 @@ void test_run_stop_hold_to_aim(const std::filesystem::path& data) {
         settle(game);
         std::printf("run stop, hold to aim %d: last action 0x%X, aim mode %d\n", hold, last_action(game),
                     w.state.aim.active);
+        CHECK(w.state.aim.active == !hold);
+        // The combat stance that can follow (4, an aiming action) neither.
+        do_anim(game.kernel(), w, game.animations(), 1, 4, kDirCurrent);
+        settle(game);
+        std::printf("combat stand, hold to aim %d: aim mode %d\n", hold, w.state.aim.active);
         CHECK(w.state.aim.active == !hold);
         CHECK(game.machine().faults().empty());
     }
