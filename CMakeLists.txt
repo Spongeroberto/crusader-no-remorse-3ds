@@ -238,6 +238,10 @@ target_link_libraries(mapview PRIVATE crusader_engine crusader_platform)
 add_executable(lightview src/tools/lightview.cpp)
 target_link_libraries(lightview PRIVATE crusader_engine crusader_platform)
 
+# Spike: the world drawn by the 3DS GPU as sprite quads (docs/3ds/gpu-sprites.md).
+add_executable(gpusprites src/tools/gpusprites.cpp)
+target_link_libraries(gpusprites PRIVATE crusader_engine crusader_platform)
+
 add_executable(sortcheck src/tools/sortcheck.cpp)
 target_link_libraries(sortcheck PRIVATE crusader_engine)
 

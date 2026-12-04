@@ -1,0 +1,50 @@
+; Spike: the world drawn by the PICA200 as sprite quads (docs/3ds/gpu-sprites.md).
+; One vertex: a place on the screen and its stereo shift (shorts, quarter
+; pixels of the 800x480 view), and texture coordinates (shorts, quarter texels).
+; The place is x + eye.x * shift, its depth eye.y times the fourth short; then times xf.xy plus xf.zw (to the render
+; target's pixels). The fragment lighting's view and normal are constants
+; (the palette lookup pass, gpu-sprites.md "Palette lookup").
+
+.fvec proj[4]
+.fvec xf
+.fvec tscale
+.fvec eye
+.fvec viewv
+
+.constf consts(0.0, 1.0, 0.0, 0.0)
+.alias zero consts.xxxx
+.alias one consts.yyyy
+
+.out outpos position
+.out outtc0 texcoord0
+.out outtc2 texcoord2
+.out outview view
+.out outnq normalquat
+
+.alias inpos v0
+.alias intc v1
+
+.proc main
+	mov r0, inpos
+	mul r1.x, eye.x, inpos.z
+	add r0.x, r0.x, r1.x
+	mul r0.xy, xf.xy, r0.xy
+	add r0.xy, xf.zw, r0.xy
+	mul r0.z, eye.y, inpos.w
+	mov r0.w, one
+	dp4 outpos.x, proj[0], r0
+	dp4 outpos.y, proj[1], r0
+	dp4 outpos.z, proj[2], r0
+	dp4 outpos.w, proj[3], r0
+
+	mul r2.xy, tscale.xy, intc.xy
+	mov r2.zw, zero
+	mov outtc0, r2
+	mov outtc2, r2
+
+	mov outview, viewv
+	mov r3, zero
+	mov r3.w, one
+	mov outnq, r3
+	end
+.end
