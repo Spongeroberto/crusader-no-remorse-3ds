@@ -2196,6 +2196,7 @@ void WorldLighting::shade_cpu(const Surface8& screen, const LightingOptions& opt
         TileLights& tile = tiles_[t];
         tile_lights(x0, y0, x1, y1, true, opt, tile);
         tile_overlays(x0, y0, x1, y1, tile);
+        if (!opt.halos) tile.halos.clear();
         const std::vector<std::uint32_t>& ids = tile.ids;
         const std::vector<std::uint32_t>& halos = tile.halos;
         const std::vector<std::uint32_t>& puffs = tile.puffs;
@@ -2414,6 +2415,17 @@ std::optional<Vec3> WorldLighting::surface_at(int x, int y) const {
     Vec3 p, n;
     point_at(x, y, p, n);
     return p;
+}
+
+// @orig none: port lighting (spike: tools/picalight)
+bool WorldLighting::point_normal_at(int x, int y, bool bump, Vec3& p, Vec3& n) const {
+    if (x < 0 || y < 0 || x >= width_ || y >= height_) return false;
+    const std::int32_t o = owner_[static_cast<std::size_t>(y) * width_ + x];
+    if (o < 0) return false;
+    const DrawItem& d = list_[o];
+    const int fx = d.mirrored ? d.right - 1 - x : x - d.left;
+    surface(d, actor_[o], lying_[o], view_left_ + x + 0.5f, view_top_ + y + 0.5f, fx, y - d.top, bump, p, n);
+    return true;
 }
 
 // @orig none: port lighting

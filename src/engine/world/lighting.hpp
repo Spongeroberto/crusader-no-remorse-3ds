@@ -127,6 +127,7 @@ struct LightingOptions {
     bool player_lamp = true;     // the Silencer's lamp (item 1): a beam in front of him
     bool smoke = true;           // explosions and shots leave smoke, broken electric things smoulder
     bool liquids = true;         // liquids glow green and steam (the steam with smoke)
+    bool halos = true;           // lamps glow in the air round their bulb (PointLight::halo)
     LightingQuality quality = LightingQuality::kMedium;
     bool show_normals = false;
     // Turned camera (reproject).
@@ -297,6 +298,20 @@ public:
     // Experiment: the captured scene from a turned camera (opt.yaw, opt.pitch)
     // around `centre` (world units), lit as by the last shade. Holes in magenta.
     void reproject(const World& world, const Camera& centre, const LightingOptions& opt, std::uint32_t* argb);
+
+    // Spike (3DS PICA lighting, tools/picalight): the last capture, read only.
+    struct CaptureView {
+        const std::vector<DrawItem>& list;
+        const std::vector<std::int32_t>& owner;  // index in list, -1 none
+        const std::vector<std::uint8_t>& actor, &liquid, &emissive, &world;
+        int view_left, view_top, width, height;
+    };
+    CaptureView capture_view() const {
+        return {list_, owner_, actor_, liquid_, emissive_, world_, view_left_, view_top_, width_, height_};
+    }
+    const std::array<Vec3, 256>& linear_palette() const { return lin_; }
+    // The point and normal of a captured pixel (owned), with or without the sprite's bumps.
+    bool point_normal_at(int x, int y, bool bump, Vec3& p, Vec3& n) const;
 
     // Lighting-space point shown at a screen pixel, if any.
     std::optional<Vec3> surface_at(int x, int y) const;

@@ -242,6 +242,10 @@ target_link_libraries(lightview PRIVATE crusader_engine crusader_platform)
 add_executable(gpusprites src/tools/gpusprites.cpp)
 target_link_libraries(gpusprites PRIVATE crusader_engine crusader_platform)
 
+# Spike: the 3D lighting on the GPU world renderer (docs/3ds/gpu-lighting.md).
+add_executable(gpulight src/tools/gpulight.cpp)
+target_link_libraries(gpulight PRIVATE crusader_engine crusader_platform)
+
 add_executable(sortcheck src/tools/sortcheck.cpp)
 target_link_libraries(sortcheck PRIVATE crusader_engine)
 

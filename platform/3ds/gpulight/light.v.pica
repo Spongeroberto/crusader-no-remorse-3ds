@@ -1,0 +1,53 @@
+; Spike: the 3D lighting on the GPU world renderer (docs/3ds/gpu-lighting.md).
+; One vertex for every pass:
+;   v0  place (x, y: quarter pixels of the 800x480 view) and texture
+;       coordinates (u, v: quarter texels), shorts
+;   v1  lighting-space point less the origin (times 1 / misc.y) and the depth
+;       (the item's place in the list), shorts
+;   v2  the normal as a quaternion, bytes x 127
+; The place is (x, y) * xf.xy + xf.zw (the target's pixels), its depth
+; misc.x * d. Texture coordinates: unit 0 from (u, v) * tscale, unit 1 from
+; the place * tc1 (a screen-space texture). The fragment lighting's view is
+; minus the point.
+
+.fvec proj[4]
+.fvec xf
+.fvec tscale
+.fvec misc
+.fvec tc1
+
+.constf consts(0.0, 1.0, 0.0078740157, 0.0)
+.alias zero consts.xxxx
+.alias one consts.yyyy
+.alias inv127 consts.zzzz
+
+.out outpos position
+.out outtc0 texcoord0
+.out outtc1 texcoord1
+.out outview view
+.out outnq normalquat
+
+.proc main
+	mul r0.xy, xf.xy, v0.xy
+	add r0.xy, xf.zw, r0.xy
+	mul r0.z, misc.x, v1.w
+	mov r0.w, one
+	dp4 outpos.x, proj[0], r0
+	dp4 outpos.y, proj[1], r0
+	dp4 outpos.z, proj[2], r0
+	dp4 outpos.w, proj[3], r0
+
+	mul r1.xy, tscale.xy, v0.zw
+	mov r1.zw, zero
+	mov outtc0, r1
+	mul r2.xy, tc1.xy, r0.xy
+	mov r2.zw, zero
+	mov outtc1, r2
+
+	mul r3, misc.yyyy, v1
+	mov r3.w, zero
+	mov outview, -r3
+	mul r4, inv127, v2
+	mov outnq, r4
+	end
+.end
