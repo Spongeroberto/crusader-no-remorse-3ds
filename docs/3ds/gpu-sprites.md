@@ -227,6 +227,14 @@ The GPU runs beside the CPU: 14.6–16.0 ms at 800×480 filtered, 8.0–8.3 ms a
   tighter polygons (about 10 ms, estimated); as measured (14.6–16.0) it is on the limit.
 - **Stereo:** at 30 fps, once the face cutting is cheaper.
 
+**The even view goes with the filtered picture.** `cfc5e2e` keeps the view's corner at
+even pixels on a half-resolution screen (`World::set_view_size`'s `even_view`), so that
+the rope floors stop flickering as the half picture swaps which pixels it keeps. The
+800×480 filtered picture draws every pixel, so it has nothing to swap: drawn that way the
+view can move a pixel at a time (half a screen pixel, smoother scrolling) and
+`even_view` stays off. At 400×240 straight the GPU samples as `Surface8::half` does,
+so the even view stays.
+
 Suggested order: GPU world at 800×480 filtered at 30 fps (grouped draws, whole-map L8
 atlases, the lookup with calibrated tables); then the tighter polygons; then 60 fps;
 then stereo.
