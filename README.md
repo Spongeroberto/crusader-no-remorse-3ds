@@ -18,6 +18,53 @@ This repository contains **no game files**: you need your own copy of the origin
 - The **English version 1.01** (dated 14 September 1995), sold by GOG — ISO (`GAME.GOG`) SHA-256: `7C2FAA4140F5D7FDDD0F1E3191DED0D10FB3DCF8908BD8559866C253D7B6638B`
 - The **German version 1.07** (dated 11 October 1995) — BIN/CUE image, `.bin` SHA-256: `5AC277B47E9859AACCB4609389D70ACA76927A1988EC983D7AF5F115FE296081`. Its executable is the French 1.08 one translated; the game itself is not cut (same scripts, sprites and damage tables as the French version), only its pictures, voices, movies and texts are German.
 
+## Nintendo 3DS
+
+This fork also runs the game on the **Nintendo 3DS**, original or New, at about 30 fps on an original 3DS. The game's world is shown on the top screen and your weapons and items on the touch screen. When you leave with HOME or POWER the game saves where you are, and it carries on from there the next time you start it.
+
+### What you need
+
+- A 3DS with custom firmware, set up with [3ds.hacks.guide](https://3ds.hacks.guide/), which also installs FBI.
+- **`sd:/3ds/dspfirm.cdc`** for sound. Run [DSP1](https://github.com/zoogie/DSP1/releases) once on the console to create it. Many 3DS homebrew games need it, so it may already be there.
+- Your own copy of the game, in one of the versions listed above. With the GOG release, the installer reads its `GAME.GOG`.
+- A Windows or Linux computer on the same network as the 3DS. It can also be done without the network by copying a file to the SD card.
+
+### Installing
+
+1. Download the installer for your computer from the [releases](https://github.com/Spongeroberto/crusader-no-remorse-3ds/releases) (`crusader-3ds-installer-…-windows-x64.zip` or `…-linux-x64.tar.gz`), unpack it and start `crusader-3ds-installer`. On Linux it needs SDL2 (`libsdl2-2.0-0`), and zenity or kdialog for its *Browse…* buttons; most desktops have them.
+2. **Your copy of the game:** the installer finds GOG, GOG Galaxy, Heroic and Steam installs on its own. Otherwise click *Browse…* and pick the folder where the game is installed, or drop that folder or its CD image (`.iso`, `.bin`/`.cue`, `GAME.GOG`) on the window.
+3. **Make the CIA:** leave *Include the cutscenes* on for the full game (about 515 MB, 60 MB without them). It takes under a minute. The CIA holds your copy of the game, so it is for your console only: don't share it.
+4. **Install it:** on the 3DS, open FBI, then *Remote Install* › *Receive URLs over the network*. Type the address FBI shows into the installer and click *Send to the 3DS*. With the cutscenes the transfer takes about 25 minutes, and about 5 without them. If the first try breaks off, FBI tries again by itself. On Windows, allow the installer through the firewall when asked.
+   Or copy `crusader-3ds-personal.cia` to the SD card and install it from FBI's *SD* menu.
+
+Crusader 3DS then appears on the HOME Menu. Your saves and settings are kept in `sd:/3ds/crusader`. To update, install a newer CIA the same way: it replaces the old one and keeps your saves.
+
+### Controls
+
+| In play | |
+| --- | --- |
+| Circle Pad | move; push it all the way to run |
+| R (hold) + Circle Pad | aim |
+| A | fire |
+| B | jump |
+| L | crouch |
+| X | select an object near you |
+| Y | use the item (or the selected object) |
+| D-pad ← / → | step aside; hold to roll |
+| D-pad ↑ / ↓ | energy cube / medkit |
+| SELECT | pick up everything near you; hold to set off the detpacs |
+| START | menu |
+| Touch screen | choose the weapon or item |
+
+In menus, the D-pad or Circle Pad moves, A confirms, B or START goes back, and X answers "yes".
+
+### Known limits
+
+- The 3D lighting and the enhancements that need a mouse or keyboard are PC only.
+- After a crash, or if the battery runs out, the game starts from its menu: load your last save.
+
+To build the 3DS version and the installer from source, see [platform/3ds/installer/CMakeLists.txt](platform/3ds/installer/CMakeLists.txt) and [platform/3ds/game/CMakeLists.txt](platform/3ds/game/CMakeLists.txt).
+
 ## Recent improvements
 
 - **3D lighting** (Options, **+** (Enhancements), **Display**; off by default): the world is lit in true colour, with no new art. Lamps, screens, force fields and lasers light their surroundings in their own colour, the green liquids glow, explosions and shots flash, rockets carry a flickering light, and items cast shadows cut to their sprites' outlines. Explosions and shots leave volumetric smoke and the liquids steam. The Silencer carries a flashlight (**L**, or **LT** on the controller), and the ambient light sets how dark the scene gets where no lamp reaches. The lighting runs on the GPU (OpenGL 3.3 or ES 3.0), or on the processor without one; it only changes the picture, never how the game plays. See [enhancements.md](enhancements.md#7d-3d-lighting).
