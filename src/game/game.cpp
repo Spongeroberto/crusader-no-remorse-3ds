@@ -2810,8 +2810,9 @@ void Game::render_view(Surface8& screen, RenderStats* stats, bool keep_view) {
     const bool leaks = config_.barrel_leaks;
     if (leaks) {
         barrel_leaks_.advance(*world_, kernel_->ticks());
+        barrel_leaks_.set_glow_wanted(config_.lighting && enhanced);
         barrel_leaks_.prepare(*world_, world_->state.game_palette, list, s.view_left, s.view_top, screen.width,
-                              screen.height);
+                              screen.height, screen.half_resolution());
         barrel_leaks_.draw_first(screen);
     } else {
         barrel_leaks_.clear();
