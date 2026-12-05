@@ -64,3 +64,17 @@ jobs:
           path: |
             build-3ds-game/crusader-3ds.3dsx
             build-3ds-game/crusader-3ds.smdh
+
+  build-3ds-installer:
+    name: Build (3ds installer)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install SDL2
+        run: |
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y --fix-missing libsdl2-dev
+      - name: Build
+        run: |
+          cmake -S platform/3ds/installer -B build-3ds-installer -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-3ds-installer --parallel --target crusader-3ds-installer

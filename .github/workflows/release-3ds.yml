@@ -1,0 +1,143 @@
+name: Release (3DS)
+
+# A 3ds-vX.Y.Z tag publishes the 3DS installer for Windows and Linux as a
+# GitHub release. The installer makes the CIA from the player's own copy of
+# the game (platform/3ds/installer), so the release holds no game data: only
+# the installer, the console's executable, icon, banner and makerom.
+# (upstream's v* tags and release.yml are the PC port's.)
+
+on:
+  push:
+    tags: ['3ds-v*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-3ds
+  cancel-in-progress: false
+
+env:
+  MAKEROM_TAG: makerom-v0.19.0
+  BANNERTOOL_URL: https://github.com/diasurgical/bannertool/releases/download/1.2.0/bannertool.zip
+
+jobs:
+  files:
+    name: Console files
+    runs-on: ubuntu-latest
+    container: devkitpro/devkitarm:latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: bannertool
+        run: |
+          apt-get update && apt-get install -y --no-install-recommends unzip curl ca-certificates
+          curl -fsSL --retry 5 -o /tmp/bannertool.zip "$BANNERTOOL_URL"
+          mkdir -p /opt/3ds-tools
+          unzip -j /tmp/bannertool.zip linux-x86_64/bannertool -d /opt/3ds-tools
+          chmod +x /opt/3ds-tools/bannertool
+      - name: Build
+        run: |
+          cmake -S platform/3ds/game -B build-3ds-game -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE="$DEVKITPRO/cmake/3DS.cmake" -DCRUSADER_3DS_TOOLS=/opt/3ds-tools
+          cmake --build build-3ds-game --target crusader-3ds-installer-files --parallel
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-files
+          path: build-3ds-game/installer-files/
+
+  installer:
+    name: Installer (${{ matrix.name }})
+    needs: files
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { name: linux-x64, os: ubuntu-22.04 }
+          - { name: windows-x64, os: windows-latest }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version
+        run: echo "VERSION=${GITHUB_REF_NAME#3ds-v}" >> "$GITHUB_ENV"
+      - name: Install SDL2 (Linux)
+        if: matrix.name == 'linux-x64'
+        run: |
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y --fix-missing libsdl2-dev
+      # makerom's own Linux build needs a newer glibc than Ubuntu 22.04's:
+      # built here, it runs on the same systems as the installer.
+      - name: makerom (Linux)
+        if: matrix.name == 'linux-x64'
+        run: |
+          git clone --depth 1 -b "$MAKEROM_TAG" https://github.com/3DSGuy/Project_CTR.git /tmp/ctr
+          make -C /tmp/ctr/makerom deps
+          make -C /tmp/ctr/makerom program
+          mkdir -p tools-out
+          cp "$(find /tmp/ctr/makerom -type f -name makerom -perm -u+x | head -1)" tools-out/makerom
+          cp /tmp/ctr/makerom/LICENSE tools-out/makerom-LICENSE.txt
+      - name: makerom (Windows)
+        if: matrix.name == 'windows-x64'
+        run: |
+          curl -fsSL --retry 5 -o makerom.zip \
+            "https://github.com/3DSGuy/Project_CTR/releases/download/$MAKEROM_TAG/$MAKEROM_TAG-win_x86_64.zip"
+          mkdir -p tools-out
+          unzip -j makerom.zip makerom.exe -d tools-out
+          curl -fsSL --retry 5 -o tools-out/makerom-LICENSE.txt \
+            "https://raw.githubusercontent.com/3DSGuy/Project_CTR/$MAKEROM_TAG/makerom/LICENSE"
+      - name: Build
+        run: |
+          cmake -S platform/3ds/installer -B build -DCMAKE_BUILD_TYPE=Release \
+            -DCRUSADER_INSTALLER_VERSION="$VERSION"
+          cmake --build build --config Release --parallel --target crusader-3ds-installer
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer-files
+          path: installer-files
+      - name: Package
+        run: |
+          name="crusader-3ds-installer-$VERSION-${{ matrix.name }}"
+          mkdir -p "dist/$name/3ds-files"
+          cp installer-files/* "dist/$name/3ds-files/"
+          rm -f "dist/$name/3ds-files/makerom"   # the build machine's, if any
+          cp tools-out/* "dist/$name/3ds-files/"
+          cp LICENSE "dist/$name/LICENSE.txt"
+          cd dist
+          if [ "${{ matrix.name }}" = windows-x64 ]; then
+            cp ../build/Release/crusader-3ds-installer.exe "$name/"
+            7z a "$name.zip" "$name" > /dev/null
+          else
+            cp ../build/crusader-3ds-installer "$name/"
+            chmod +x "$name/crusader-3ds-installer" "$name/3ds-files/makerom"
+            tar czf "$name.tar.gz" "$name"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-${{ matrix.name }}
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+
+  release:
+    name: Publish
+    needs: installer
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: installer-*
+          path: dist
+          merge-multiple: true
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd dist && sha256sum * > SHA256SUMS
+          version="${GITHUB_REF_NAME#3ds-v}"
+          prerelease=""
+          case "$version" in 0.*) prerelease="--prerelease" ;; esac
+          gh release create "$GITHUB_REF_NAME" * --repo "$GITHUB_REPOSITORY" $prerelease \
+            --title "Crusader 3DS $version" \
+            --notes "The installer makes the 3DS game from your own copy of Crusader: No Remorse and installs it over Wi-Fi with FBI. See [Nintendo 3DS](https://github.com/$GITHUB_REPOSITORY#nintendo-3ds) in the README. No game data is included."
