@@ -18,6 +18,14 @@
 #
 # A CIA built with DATA holds the user's own copy of the game: it is for their
 # console only. Its file name says so, and build folders are git-ignored.
+#
+# crusader_installer_files(<name>
+#     ELF <target> TITLE <text> DESCRIPTION <text>
+#     PRODUCT_CODE <CTR-H-XXXX> UNIQUE_ID <0xNNNNN> [SYSTEM_MODE ...])
+# puts in <build>/installer-files what the installer (platform/3ds/installer)
+# needs besides the game to make the same CIA as DATA does: the executable,
+# the icon, the banner, app.rsf, cia.txt (makerom's settings) and, when found,
+# makerom. None of it comes from the game, so it may be shared.
 
 set(CRUSADER_3DS_META "${CMAKE_CURRENT_LIST_DIR}/../meta")
 set(CRUSADER_3DS_TOOLS "" CACHE PATH "Folder holding makerom and bannertool")
@@ -40,6 +48,69 @@ macro(crusader_host_tools)
     set(CRUSADER_SHAPE_REACH_EXE "${CMAKE_BINARY_DIR}/host-tools/shape_reach")
 endmacro()
 
+# <dir>/icon.smdh and <dir>/banner.bnr, from platform/3ds/meta.
+function(crusader_cia_art dir title description)
+    file(MAKE_DIRECTORY "${dir}")
+    ctr_generate_smdh("${dir}/icon.smdh"
+        NAME "${title}"
+        DESCRIPTION "${description}"
+        AUTHOR "crusader-no-remorse-3ds"
+        ICON "${CRUSADER_3DS_META}/icon.png"
+    )
+    add_custom_command(
+        OUTPUT "${dir}/banner.bnr"
+        COMMAND "${BANNERTOOL_EXE}" makebanner -i "${CRUSADER_3DS_META}/banner.png"
+                -a "${CRUSADER_3DS_META}/banner.wav" -o "${dir}/banner.bnr"
+        DEPENDS "${CRUSADER_3DS_META}/banner.png" "${CRUSADER_3DS_META}/banner.wav"
+        VERBATIM
+    )
+endfunction()
+
+function(crusader_installer_files name)
+    cmake_parse_arguments(PARSE_ARGV 1 CIA "" "ELF;TITLE;DESCRIPTION;PRODUCT_CODE;UNIQUE_ID;SYSTEM_MODE" "")
+    if(NOT CIA_SYSTEM_MODE)
+        set(CIA_SYSTEM_MODE 64MB)
+    endif()
+    find_program(BANNERTOOL_EXE bannertool HINTS "${CRUSADER_3DS_TOOLS}")
+    if(NOT BANNERTOOL_EXE)
+        message(WARNING "${name}: bannertool not found (set CRUSADER_3DS_TOOLS); no installer files are made")
+        return()
+    endif()
+    set(dir "${CMAKE_CURRENT_BINARY_DIR}/installer-files")
+    crusader_cia_art("${dir}" "${CIA_TITLE}" "${CIA_DESCRIPTION}")
+    file(CONFIGURE OUTPUT "${dir}/cia.txt" CONTENT
+"# makerom's -D settings for the CIA the installer makes (platform/3ds/cmake/cia.cmake)
+TITLE=${CIA_TITLE}
+PRODUCT_CODE=${CIA_PRODUCT_CODE}
+UNIQUE_ID=${CIA_UNIQUE_ID}
+SYSTEM_MODE=${CIA_SYSTEM_MODE}
+")
+    add_custom_command(
+        OUTPUT "${dir}/crusader-3ds.elf" "${dir}/app.rsf"
+        COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:${CIA_ELF}>" "${dir}/crusader-3ds.elf"
+        # Without its debug information, which the CIA does not take anyway.
+        COMMAND "${CMAKE_STRIP}" --strip-debug "${dir}/crusader-3ds.elf"
+        COMMAND "${CMAKE_COMMAND}" -E copy "${CRUSADER_3DS_META}/app.rsf" "${dir}/app.rsf"
+        DEPENDS ${CIA_ELF} "${CRUSADER_3DS_META}/app.rsf"
+        VERBATIM
+    )
+    set(outputs "${dir}/crusader-3ds.elf" "${dir}/app.rsf" "${dir}/icon.smdh" "${dir}/banner.bnr")
+    # makerom too when this computer has it, so a developer's installer runs
+    # from its build folder (CRUSADER_INSTALLER_FILES_DIR). A release puts in
+    # the makerom of the installer's own system instead.
+    find_program(MAKEROM_EXE makerom HINTS "${CRUSADER_3DS_TOOLS}")
+    if(MAKEROM_EXE)
+        add_custom_command(
+            OUTPUT "${dir}/makerom"
+            COMMAND "${CMAKE_COMMAND}" -E copy "${MAKEROM_EXE}" "${dir}/makerom"
+            DEPENDS "${MAKEROM_EXE}"
+            VERBATIM
+        )
+        list(APPEND outputs "${dir}/makerom")
+    endif()
+    add_custom_target(${name} ALL DEPENDS ${outputs})
+endfunction()
+
 function(crusader_add_cia name)
     cmake_parse_arguments(PARSE_ARGV 1 CIA "MOVIES" "ELF;TITLE;DESCRIPTION;PRODUCT_CODE;UNIQUE_ID;SYSTEM_MODE;DATA" "ROMFS_FILES")
     if(NOT CIA_SYSTEM_MODE)
@@ -57,21 +128,7 @@ function(crusader_add_cia name)
     set(romfs "${dir}/romfs")
     set(smdh "${dir}/icon.smdh")
     set(bnr "${dir}/banner.bnr")
-    file(MAKE_DIRECTORY "${dir}")
-
-    ctr_generate_smdh("${smdh}"
-        NAME "${CIA_TITLE}"
-        DESCRIPTION "${CIA_DESCRIPTION}"
-        AUTHOR "crusader-no-remorse-3ds"
-        ICON "${CRUSADER_3DS_META}/icon.png"
-    )
-    add_custom_command(
-        OUTPUT "${bnr}"
-        COMMAND "${BANNERTOOL_EXE}" makebanner -i "${CRUSADER_3DS_META}/banner.png"
-                -a "${CRUSADER_3DS_META}/banner.wav" -o "${bnr}"
-        DEPENDS "${CRUSADER_3DS_META}/banner.png" "${CRUSADER_3DS_META}/banner.wav"
-        VERBATIM
-    )
+    crusader_cia_art("${dir}" "${CIA_TITLE}" "${CIA_DESCRIPTION}")
 
     if(CIA_DATA)
         crusader_host_tools()

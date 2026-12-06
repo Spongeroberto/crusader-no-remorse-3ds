@@ -38,17 +38,23 @@ ctr_generate_smdh(crusader-3ds.smdh
 )
 ctr_create_3dsx(crusader-3ds SMDH crusader-3ds.smdh)
 
+# The CIA with the game data inside: built here from CRUSADER_PERSONAL_DATA,
+# or by the installer (platform/3ds/installer) from the files below. Both use
+# the same title, so one installs over the other.
+set(cia_settings
+    ELF crusader-3ds
+    TITLE "Crusader 3DS"
+    DESCRIPTION "Crusader: No Remorse, game data inside"
+    PRODUCT_CODE CTR-H-CNR3
+    UNIQUE_ID 0xC7A50
+)
+crusader_installer_files(crusader-3ds-installer-files ${cia_settings})
 if(CRUSADER_PERSONAL_DATA)
     set(movies "")
     if(CRUSADER_3DS_MOVIES)
         set(movies MOVIES)
     endif()
-    crusader_add_cia(crusader-3ds-data
-        ELF crusader-3ds
-        TITLE "Crusader 3DS"
-        DESCRIPTION "Crusader: No Remorse, game data inside"
-        PRODUCT_CODE CTR-H-CNR3
-        UNIQUE_ID 0xC7A50
+    crusader_add_cia(crusader-3ds-data ${cia_settings}
         DATA "${CRUSADER_PERSONAL_DATA}"
         ${movies}
     )
