@@ -531,41 +531,45 @@ void check_flex_file() {
     }
     out.write(path);
 
-    const FlexArchive whole = FlexArchive::open(path);
-    FlexFile file = FlexFile::open(path);
-    check(file.count() == whole.count() && file.requests() == 2, "flex file: index only on open");
-    bool same = true;
-    for (std::size_t i = 0; i < file.count(); ++i) {
-        const auto a = whole.entry(i);
-        const auto b = file.read(i);
-        same = same && std::vector<std::uint8_t>(a.begin(), a.end()) == b;
+    // In a block: the FlexFile keeps the archive open, and Windows does not
+    // remove an open file.
+    {
+        const FlexArchive whole = FlexArchive::open(path);
+        FlexFile file = FlexFile::open(path);
+        check(file.count() == whole.count() && file.requests() == 2, "flex file: index only on open");
+        bool same = true;
+        for (std::size_t i = 0; i < file.count(); ++i) {
+            const auto a = whole.entry(i);
+            const auto b = file.read(i);
+            same = same && std::vector<std::uint8_t>(a.begin(), a.end()) == b;
+        }
+        check(same, "flex file: read matches FlexArchive");
+        check(file.read(2).empty() && file.read(99).empty() && file.size(99) == 0, "flex file: empty entries");
+        check(file.requests() == 2 + 5, "flex file: empty entries are not read");
+
+        std::vector<std::size_t> got;
+        bool bytes_match = true;
+        auto collect = [&](std::size_t i, std::vector<std::uint8_t> bytes) {
+            got.push_back(i);
+            bytes_match = bytes_match && bytes == entries[i];
+        };
+        const std::size_t wanted[] = {5, 0, 2, 3, 0, 99};
+        const std::size_t before = file.requests();
+        file.read_many(wanted, collect);
+        check(got == std::vector<std::size_t>{0, 3, 5} && bytes_match, "flex file: read_many in file order, once each");
+        check(file.requests() == before + 1, "flex file: neighbours share one request");
+
+        got.clear();
+        const std::size_t apart[] = {0, 3};
+        file.read_many(apart, collect, 0);
+        check(got.size() == 2 && bytes_match && file.requests() == before + 3, "flex file: gaps over max_gap split");
+
+        got.clear();
+        const std::size_t all[] = {0, 1, 3, 4, 5};
+        file.read_many(all, collect, 64 * 1024, 250);
+        // 100 + 110 bytes fit in 250; 130, 140 and 150 each need their own.
+        check(got.size() == 5 && bytes_match && file.requests() == before + 3 + 4, "flex file: max_request splits");
     }
-    check(same, "flex file: read matches FlexArchive");
-    check(file.read(2).empty() && file.read(99).empty() && file.size(99) == 0, "flex file: empty entries");
-    check(file.requests() == 2 + 5, "flex file: empty entries are not read");
-
-    std::vector<std::size_t> got;
-    bool bytes_match = true;
-    auto collect = [&](std::size_t i, std::vector<std::uint8_t> bytes) {
-        got.push_back(i);
-        bytes_match = bytes_match && bytes == entries[i];
-    };
-    const std::size_t wanted[] = {5, 0, 2, 3, 0, 99};
-    const std::size_t before = file.requests();
-    file.read_many(wanted, collect);
-    check(got == std::vector<std::size_t>{0, 3, 5} && bytes_match, "flex file: read_many in file order, once each");
-    check(file.requests() == before + 1, "flex file: neighbours share one request");
-
-    got.clear();
-    const std::size_t apart[] = {0, 3};
-    file.read_many(apart, collect, 0);
-    check(got.size() == 2 && bytes_match && file.requests() == before + 3, "flex file: gaps over max_gap split");
-
-    got.clear();
-    const std::size_t all[] = {0, 1, 3, 4, 5};
-    file.read_many(all, collect, 64 * 1024, 250);
-    // 100 + 110 bytes fit in 250; 130, 140 and 150 each need their own.
-    check(got.size() == 5 && bytes_match && file.requests() == before + 3 + 4, "flex file: max_request splits");
     fs::remove(path);
 
     // Writing over an existing archive replaces it and leaves no .tmp behind.
