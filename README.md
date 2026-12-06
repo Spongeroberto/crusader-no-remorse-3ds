@@ -4,6 +4,8 @@
 
 A C++20/SDL2 reimplementation of the *Crusader: No Remorse* (Origin, 1995) engine for Windows and Linux. The project is still a **work in progress**.
 
+> **This is the Nintendo 3DS fork** of [crusader-no-remorse-decomp](https://github.com/sebsebseb1982/crusader-no-remorse-decomp). To play on a 3DS, see [Nintendo 3DS](#nintendo-3ds); report 3DS problems in [this fork's issues](https://github.com/Spongeroberto/crusader-no-remorse-3ds/issues). The rest of this page is the upstream project's, which makes the PC, Android and PortMaster versions: download those from its [releases](https://github.com/sebsebseb1982/crusader-no-remorse-decomp/releases) and report their bugs there.
+
 > **Sister project:** the sequel, *Crusader: No Regret*, is being ported on the same engine in [crusader-no-regret-decomp](https://github.com/sebsebseb1982/crusader-no-regret-decomp) (early work in progress).
 
 ![Gameplay screenshot with the 3D lighting: glowing green liquid and its steam, the red glow of a laser barrier, the Silencer's flashlight](docs/images/screenshot1.png)
@@ -100,16 +102,6 @@ Keys (No Regret's):
 - Controller: the **Front roll** action can be given a button in the controller screen; the step-aside actions do the crouched steps while kneeling.
 
 With a pistol, no weapon shows in the Silencer's hands during these moves (No Regret's data draws none for it).
-
-## Planned improvements
-
-- Release the game on PortMaster.
-- Support additional versions of *Crusader: No Remorse*, if there is interest.
-- Level editor: script (usecode) disassembly and assembly, sprite import, NPC type editing.
-- *Crusader: No Limit*, procedural levels: the generator (`crusader-no-remorse-editor data --generate SEED`) builds rooms, corridors, doors and an exit from the game's own pieces, with locks and their keys (card doors, keypads, panels, energy walls) lifts up to a second storey and guards; the main menu's *CRUSADER / NO LIMIT* button generates one and plays it. Cameras, alarms, traps and supplies are next. See [docs/GENERATEUR.md](docs/GENERATEUR.md).
-- Have an idea? Let me know what you'd like to see!
-
-Further improvements will come when my Claude subscription renews. If you'd like to help speed things up, feel free to leave a small tip (see [SPONSORING.md](SPONSORING.md)).
 
 ## Running the game
 
