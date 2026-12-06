@@ -30,6 +30,7 @@ The changes fall into four groups:
    - [7e. Leaking barrels](#7e-leaking-barrels)
    - [7f. Glass debris](#7f-glass-debris)
    - [7g. Laser sight](#7g-laser-sight)
+   - [7h. Scenery debris](#7h-scenery-debris)
 8. [Autosave](#8-autosave)
    - [8b. Language](#8b-language)
 9. [Toggle run](#9-toggle-run)
@@ -38,7 +39,7 @@ The changes fall into four groups:
    - [10b. Loot from remains (cheat)](#10b-loot-from-remains-cheat)
 11. [Window, fullscreen, mouse and picture](#11-window-fullscreen-mouse-and-picture)
 12. [Version lines on the main menu](#12-version-lines-on-the-main-menu)
-   - [12b. Christmas hat](#12b-christmas-hat)
+   - [12b. Christmas hat and Christmas rockets](#12b-christmas-hat-and-christmas-rockets)
    - [12c. Update notice and news](#12c-update-notice-and-news)
 13. [Game versions: French 1.08, US 1.23 and German 1.07](#13-game-versions-french-108-us-123-and-german-107)
 14. [Installing from a CD image, no CD needed](#14-installing-from-a-cd-image-no-cd-needed)
@@ -109,8 +110,9 @@ The original has nothing like it. This screen gathers every option the port adds
 | CASINGS / DOUILLES | Firearms eject casings that stay on the floor (section 7c) | `casings` |
 | LEAKING BARRELS / FUITES DES BARILS | Explosive barrels take more bullets; each pierces them, their fuel makes a pool that catches fire when they blow up and burns whoever stands in it; a barrel left in the fire blows up (section 7e) | `barrelleaks` |
 | GLASS DEBRIS / ECLATS DE VERRE | A glass wall shatters into pieces that fly the way the shot went, bounce and scatter on the floor; blasts blow them about (section 7f) | `glassdebris` |
+| SCENERY DEBRIS / DEBRIS DE DECOR | The scenery that breaks bursts into pieces of what it was made of and held (cans from the drinks machines, electronics from the crates and computers, papers from the desks...), which fly, bounce and scatter on the floor; blasts blow them about (section 7h) | `scenerydebris` |
 | LASER SIGHT / VISEUR LASER | In the aiming mode, a beam from the muzzle shows where the next shot goes and locks on its target; faint in clear air, it shines in the smoke; it replaces the crosshair (section 7g) | `lasersight` |
-| LASER COLOUR / COULEUR LASER | RED / ROUGE or GREEN / VERT (left / right too); greyed without the laser sight | `lasercolor` |
+| LASER COLOUR / COULEUR LASER | RED / ROUGE, GREEN / VERT or BLUE / BLEU (left / right too); greyed without the laser sight | `lasercolor` |
 
 *GAME / JEU*
 
@@ -120,6 +122,7 @@ The original has nothing like it. This screen gathers every option the port adds
 | ORIGINAL BUG FIXES / CORRECTIFS ORIGINAL | Corrects bugs of the original game that can block a mission | `fixoriginalbugs` |
 | LANGUAGE / LANGUE | Cycles the language: AUTO → each folder of `languages` → AUTO; a language's game files need a restart (section 8b) | `language` |
 | ONLINE NEWS / NOUVEAUTES EN LIGNE | The update notice and the news of the main menu (section 12c) | `checkupdates` |
+| CHRISTMAS MODE / MODE NOEL | Shown only from 24 to 31 December (or with `--christmas`): the menu's Christmas hat, the rockets as baubles bursting into fireworks, the energy shots as candy canes, little Christmas trees on the desks (section 12b); OFF: those days are like any other | `christmas` |
 
 *CHEATS / TRICHE*
 
@@ -502,6 +505,9 @@ The original ejects nothing. With this option every shot of a firearm throws out
 - It follows the impact marks' rules: drawn inside the floor's opaque pixels, covered by what stands in front, gone on a map change, a load, or when the option is switched off; not saved. At most 512 casings lie on a map; past that the oldest goes, and the other marks stay.
 - Casings only read the world and use their own numbers, never the game's random generators, so the game plays the same with or without them.
 
+**Blown by blasts**
+- A blast (a fire type that splashes, or an explosion without splash, as in section 7h) takes the casings within its reach (at most 64 units above or below) off the floor and throws them up and away from it, as the scenery debris (section 7h): they bounce and roll a little, and stay where they stop, drawn as the debris' little casings and shells (no longer marks on the floor). Another blast throws them again. As the debris, they are forgotten on a load or a map change.
+
 ---
 
 ## 7d. 3D lighting
@@ -536,7 +542,7 @@ The original draws flat sprites under a fixed light. With this option the world 
 
 **Smoke** (VOLUMETRIC SMOKE option)
 - Explosions leave a dark cloud: six puffs of noise that glow orange for the first second (lit from inside by the explosion), then rise, grow and thin out over five or six seconds. It stays see-through, as much for a big blast as for a small one (the bigger, the thinner), so that what happens in it can be followed.
-- A shot leaves a small wisp blown out of the muzzle along its way, slowed down at once and gone in under a second. Where it hits a wall, a floor or an item, a little dust; a shot that ends in the air (out of range) leaves none. Rockets in flight carry a flickering orange light (their exhaust) and leave a trail; other bright shots a trail.
+- A firearm's barrel (BA-40, BA-41, SG-A1, RP-22, RP-32, AR-7, AC-88) heats up as it fires and cools down: after a long burst (some 11 shots of a machine gun or of the shotgun, 14 of a pistol), once the Silencer stops firing, a thread of smoke as thin and faint as a cigarette's rises from the muzzle of his weapon as drawn, swaying, for some seven seconds as it cools. Never while firing, never after a short burst, never with the weapon put away; energy weapons and the grenade launcher never smoke. The NPCs' weapons do not: drawn as part of their frames, their muzzle is known only as they fire. Where a shot hits a wall, a floor or an item, a little dust; a shot that ends in the air (out of range) leaves none. Rockets in flight carry a flickering orange light (their exhaust) and leave a trail; other bright shots a trail.
 - The light of a shot or an impact is where it is; only explosions and flashes, which the game draws over the scene, light the surface under them.
 - Broken machines smoulder for good, a thin wisp rising from them: screens and computers, consoles, fans and vents, chargers, generators and transformers, vending machines and drinks fridges, security cameras; a fan, a thicker dark smoke from its motor, in the middle of its face. Lamps do not: they have no electronics.
 - Pierced pipes leak small white puffs of steam out of their hole, except where the game blows its own jet of steam (the valves' STEAM1, STEAM2): there the jet's sprite is the steam, and a shut valve lets nothing out, as in the game.
@@ -646,7 +652,7 @@ The glass walls and dividers (classes GLASS_EW 0x27B, GLASS_NS 0x2F3, GLDIV_EW 0
 **In flight and on the floor**
 - A piece flies under gravity (0.34 units a tick per tick), turning over as it goes (drawn mirrored every 3 to 8 ticks). On the floor it bounces once or twice (a third of its fall back up, its speed along the floor 0.6 times), then slides, slowing down (0.88 of its speed kept each tick, less 0.16), and stops.
 - It bounces back off what is solid (0.3 of its speed), and falls off the edge of a floor onto the one below.
-- A blast (any fire type that splashes: 3, 4, 0xA, 0xE, 0xF) throws the pieces within its reach (at least 96 units) up and away from it, up to 9 units a tick right beside it, less further off, and the lighter further. It also turns into pieces the piles it reaches that were still whole (those already there in a saved game, or broken without the option).
+- A blast (any fire type that splashes: 3, 4, 0xA, 0xE, 0xF; or an explosion that does not splash, 64 units round it, 32 more for each size up) throws the pieces within its reach (at least 96 units) up and away from it, up to 9 units a tick right beside it, less further off, and the lighter further. It also turns into pieces the piles it reaches that were still whole (those already there in a saved game, or broken without the option).
 - A shot of another kind that hits a pile kicks the pieces within 28 units of where it hit the way it went.
 
 **Rules**
@@ -658,7 +664,7 @@ The glass walls and dividers (classes GLASS_EW 0x27B, GLASS_NS 0x2F3, GLDIV_EW 0
 
 ## 7g. Laser sight
 
-**Option:** LASER SIGHT / VISEUR LASER (`lasersight`), EFFECTS page, off by default; LASER COLOUR / COULEUR LASER (`lasercolor`, `red` or `green`, red by default)
+**Option:** LASER SIGHT / VISEUR LASER (`lasersight`), EFFECTS page, off by default; LASER COLOUR / COULEUR LASER (`lasercolor`, `red`, `green` or `blue`, red by default)
 **Files:** `src/engine/world/laser_sight.*`, `src/game/game.cpp` (`render_laser`)
 
 The original shows only the crosshair and, with target designation, a marker. With this option a laser beam leaves the weapon and shows where the next shot goes. Nothing changes in the game: the shots go where they went.
@@ -673,10 +679,79 @@ The original shows only the crosshair and, with target designation, a marker. Wi
 - Clear air: only a faint line, about an eighth of its full strength, as through a little haze.
 - Volumetric smoke (3D lighting with VOLUMETRIC SMOKE): along the beam, the smoke's density is taken as the lighting draws it (each puff's shape times its noise); the beam shines there as much as the smoke is thick (1 − e^(−400 σ)), its core white-hot, its glow wider, and it dyes the smoke round it its colour. Motes twinkle in it.
 - The dot on what it meets; with the 3D lighting it lights round it.
-- Green: the same, with red and green swapped.
+- Colour (RED, GREEN or BLUE, `lasercolor`): the same, the beam, its dot and the light it casts taking that colour.
 - It is drawn in true colour over the scene (lit or not), under the status bar, the windows and the cursor; scenery in front of the beam does not hide it.
 - It replaces the crosshair and the target designation marker (the red circle on the target): they are not drawn while the beam shows (issue #46). They stay placed: a shot without a target still flies towards the crosshair.
-- Command line, with `--png`: `--laser` / `--laser-green` switch it on, `--turn N` holds an arrow for the last |N| frames, `--load FILE` loads a saved game file.
+- Command line, with `--png`: `--laser` switches it on, `--laser-red` / `--laser-green` / `--laser-blue` pick its colour, `--turn N` holds an arrow for the last |N| frames, `--load FILE` loads a saved game file.
+
+---
+
+## 7h. Scenery debris
+
+**Option:** SCENERY DEBRIS / DEBRIS DE DECOR (`scenerydebris`), EFFECTS page, off by default, on for a fresh install.
+**Files:** `src/engine/world/scenery_debris.*` (the catalogue, the little sprites), `src/engine/world/debris_physics.*` (the flight, shared with the glass debris), `src/engine/world/item_damage.cpp` (the break, the explosions without splash), `src/game/game.cpp`
+
+In the original, the scenery breaks by its DAMAGE.FLX record: it takes another frame or shape, blows up, or goes, and nothing flies off it. With this option, when it breaks it bursts into pieces of what it was made of and of what it held.
+
+Some scenery has no DAMAGE.FLX record: its own usecode breaks it (the luggage LUGGAGE 0x8F becomes a damaged one, DAMNLUGG 0x59F, 0x509, 0x4ED, or goes; the metal crates MCRATE 0x432 go). Hit, such an item is watched for 1.5 seconds: if it goes, it bursts as what goes; if it becomes another shape (where it stood, the same item or a new one), as what blows up and stays. Either way as it was when hit, the way that hit went.
+
+**What it breaks into**
+- Chunks of its own sprite, as it was before it broke, big enough to tell what they were (a drinks machine's front with its buttons, a crate's corner): its frame broken into 3 to 9 chunks of about 320 pixels, along ragged lines that wander (noise). Along each break a pixel in three is gone and the others are darkened to 45 % (the next row in, often, to 72 %); the outline of the sprite stays as it was. Chunks of fewer than 24 pixels are left out. Each is thrown from where it shows on the item (the front of its box seen along the view).
+- How many: all the chunks of what goes; two thirds of them (3 at least) of what blows up and stays as another shape; 3 to 5 smaller bits (6 to 24 to the sprite) of what only breaks (another frame); a robot that dies, 3 to 5 bits; one that blows up, all its chunks.
+- What it was made of or held, little sprites drawn for the purpose in the game's palette (the colours of the palette nearest to theirs): half the counts below, rounded, at least one of each:
+
+| Scenery (shapes) | Pieces |
+|---|---|
+| Drinks machines (PEPSIEW 0x94, PEPSINS 0x9A) | 16 cans (red or blue, upright, lying or crushed), 6 bits of its glass front, 3 metal plates, a circuit board |
+| Drinks fridges (0x40A, 0x40B) | 8 bottles, 6 cans, 10 bits of glass, 2 plates |
+| Wooden crates (0x1FD, 0x1FE) | 16 splinters, and the electronics they held: 3 circuit boards, 3 chips, 3 wires |
+| Computers, cabinets, servers, machines (0x3BF, 0x3C0, 0x3C2, 0x3C3, 0x131, 0x13A, 0x182...) | 6 circuit boards, 6 chips, 5 wires, 3 bolts |
+| Consoles and keyboards (BIGCOMNS 0x257, BIGCOMEW 0x258, 0x1B0..0x1B3, 0x19D, 0x19E...) | 8 keys, 4 circuit boards, 4 chips, 4 wires |
+| Monitors, televisions, screens (0x3E4, 0x3E5, 0x370, 0x130, 0x1A3...) | 10 bits of screen glass, 3 circuit boards, 3 chips, 3 wires |
+| Wall panels, dials, indicators (LAZERNS 0x19B, LAZEREW 0x19C, 0x34C, 0x39D...) | 4 wires, 3 chips, 3 bits of glass, 2 bolts |
+| Generators (GENERATR 0x3C1) | 8 wires, 4 bolts, 4 plates, 2 circuit boards |
+| Desks (MDESKEW 0x1D4, MDESKNS 0x1DC, 0x20E, 0x20F) | 12 papers, 3 plates, 2 bolts |
+| Boards, papers, books, pictures (0x3DB, 0x3DC, 0x47E, 0x47F, 0x480, 0x2A6, 0x2A8...) | papers; a picture's frame splinters and its glass too |
+| Potted plants (0x32B, 0x372) | 12 leaves, 10 clods of soil, 6 shards of pot |
+| Seats, couches, beds (0x2FE, 0x2FF, 0x22E, 0x22F, 0x29D, 0x2E9...) | 12 tufts of stuffing, 2 plates |
+| Toilets (JOHN 0x1AD) | 12 shards of porcelain |
+| Statues, pillars (0x2AC, 0x295) | 12 bits of stone |
+| Glassware, jars, bulbs, display cases (0x275, 0x29A, 0x270, 0x3B8, 0x21C...) | 12 bits of glass |
+| Lamps (0x405, 0x406, 0x414, 0x2A0, 0x407, 0x1DA) | 6 bits of glass, 2 wires, a bolt |
+| Bin (BIGCAN 0x313) | 8 papers, 5 cans, 2 plates |
+| Luggage (LUGGAGE 0x8F, DAMNLUGG 0x59F, 0x509, 0x4ED) | 10 tufts of stuffing (the clothes), 6 papers, 3 plates, 2 circuit boards |
+| Metal crates (MCRATE 0x432) | 8 plates, 5 bolts, 4 circuit boards, 4 wires |
+| Fans (RFANEW 0x5E, RFANNS 0xBD, MFAN_NS 0x1FF, MFAN_EW 0x200) | 8 plates (the blades), 4 bolts, 2 wires |
+| Vents (WVENTNS 0x3E7, WVENTEW 0x3E8) | 6 plates, 3 bolts |
+| Tables, benches, wooden panels and screens (SMALLTAB 0x2D, STABLE 0x2DC, 0x345, 0x34A...) | 10 splinters |
+| Railings, girders, pipes, tanks, cages, missiles, fighters... | 4 bolts, 3 plates (a cage's machine: circuit boards and wires too) |
+| Any other shape with a DAMAGE.FLX record | pieces of its sprite only |
+| Robots that die without bleeding (the NPCs the bullets do not wound fully) | bits of their sprite (all its chunks when it blows up), 6 bolts, 5 plates, 4 wires, 3 circuit boards; once per robot within 10 s, whether it blows up or falls |
+| Grenades, mines and what is not scenery (GRENADE 0x343, MINELET 0x29E...) | nothing |
+
+**How they fly**
+- They fly out of the item away from its middle (0.4 to 1.9 units a tick), up to 2.4 units a tick upwards, and the way the shot that broke it went (0.3 to 2.9 units a tick along it): the projectile's own way, as for the glass (section 7f). An explosive shot throws them twice as hard; a blast that breaks it throws them away from itself, 1.2 to 2.1 times as hard, the nearer the harder. An item that blows up throws them 2 to 2.8 times as hard, by the size of its explosion.
+- Each kind flies its own way: papers, leaves and stuffing sway down slowly and stop where they land; cans and bottles bounce higher and roll on; soil, stone and shards hardly bounce and stop at once; splinters, plates and electronics as the glass. The small pieces of the sprite fly further than the big ones. They turn over as they fly (drawn mirrored every 2 to 8 ticks).
+- They leave the item's box freely, then bounce back off what is solid, land on the floor or on the scenery under them (a desk, a crate) and fall off its edge onto the floor below.
+- Into a liquid (the acid pools, their strips and edges, the green puddles), as the slabs of a walkway that falls in: they do not bounce, they sink (0.3 units a tick, drifting a little) and are gone 40 units under its surface, about 2 seconds later; a burning piece goes out at once. The glass pieces (section 7f) too, and a casing that falls in leaves no mark on it.
+- They are drawn and ordered among the items, each with a small box of its own, as the glass pieces (a chunk's box about its size). A chunk at rest lies flat: drawn half as high (its rows two by two); thrown again, it stands up to fly.
+
+**Fire**
+- What breaks in a blast burns: an item that blows up (its DAMAGE.FLX record, or the usecode blowing it up), or that a blast or an explosive shot breaks. Its chunks catch fire 65 times in 100, its splinters, papers, stuffing and leaves 60, its wires and circuit boards 30, the rest (cans, glass, metal...) never.
+- A chunk burns 2.5 to 12 seconds, a small piece 1.5 to 6 (each its own time): flames over its pixels, here and there, rising off them (up to 4 + 8 pixels, more for a big chunk), white at their heart, yellow, orange, red, then a see-through dark red and a wisp of smoke at their tips, as the barrels' fires (section 7e). They catch at once and die down over the last third of the time. They burn on as the piece flies, and a blast does not put them out.
+- Gone out, it is charred: patches of it as they were, scorched brown and blackened (blacker at its edge), so that it still shows what it was.
+- With the 3D lighting (section 7d): the flames glow; the 10 brightest burning pieces light what is round them (orange, flickering, 160 to 260 units); with the volumetric smoke, dark smoke rises off the flames (a puff every 26 ticks), then, gone out, a thin grey wisp every 34 ticks for 2 to 5 seconds more, then nothing.
+
+**Blasts**
+- Every blast throws the pieces within its reach again, up and away from it, up to 9 units a tick right beside it, less further off, the lighter further: a fire type that splashes (as for the glass) and an explosion that does not splash (64 units round it, 32 more for each size up; the glass pieces too).
+- But not the pieces of a break the same tick, which that break threw already: an item's own explosion does not throw its pieces twice, and the pieces of a crate a blast breaks fly away from that blast.
+- A shot of another kind that lands among the pieces kicks those within 20 units of where it landed.
+
+**Rules**
+- The pieces are not items and are not saved: a load or a map change forgets them, and switching the option off clears them. At most 1500; past that the oldest at rest go.
+- They only read the world, and use their own numbers, never the game's random generators: the game plays as the original.
+- With the 3D lighting (section 7d), they are lit as what lies on the floor, but give no light, do not glow and do not smoulder as what they come from (their own flames apart, above): the pieces of a lamp are not lamps (they lit a room white long after a fight), those of a robot are not lit as an actor.
+- F3 (the original display) hides them; they keep running unseen.
 
 ---
 
@@ -813,7 +888,7 @@ The original keypad (door and chest codes) only works with the mouse or the numb
 ## 11. Window, fullscreen, mouse and picture
 
 - **Alt+Enter**, at any time: switches between window and desktop fullscreen. The key is not passed to the game.
-- **F3**, at any time: switches between the original display and the enhanced one, a before / after. The original display hides the picture's enhancements: sharp pixels (no smooth scaling), unlit (no 3D lighting), the crosshair and the target marker are back (no laser sight), and the impact and blood marks, the casings and the glass debris are not drawn. Their settings stay as they are and they keep running unseen: F3 again shows the marks and casings left meanwhile. The view's size (native resolution, zoom), the camera (following the player or not) and the gameplay enhancements (controls, precise aim, leaking barrels, autosave, fixes...) are not affected. "ORIGINAL DISPLAY" / "AFFICHAGE ORIGINAL" or "ENHANCED DISPLAY" / "AFFICHAGE AMELIORE" shows 2 s in the top left corner. Not saved: the game always starts with the enhanced display (`--original` starts with the original one). The key is not passed to the game. It can be moved on the keyboard and mouse screen (section 2b): like every binding, the new input works in play only, and F3 keeps switching unless given to another action. It was F12 at first, Steam's screenshot key (GitHub issue #51).
+- **F3**, at any time: switches between the original display and the enhanced one, a before / after. The original display hides the picture's enhancements: sharp pixels (no smooth scaling), unlit (no 3D lighting), the crosshair and the target marker are back (no laser sight), and the impact and blood marks, the casings and the glass and scenery debris are not drawn. Their settings stay as they are and they keep running unseen: F3 again shows the marks and casings left meanwhile. The view's size (native resolution, zoom), the camera (following the player or not) and the gameplay enhancements (controls, precise aim, leaking barrels, autosave, fixes...) are not affected. "ORIGINAL DISPLAY" / "AFFICHAGE ORIGINAL" or "ENHANCED DISPLAY" / "AFFICHAGE AMELIORE" shows 2 s in the top left corner. Not saved: the game always starts with the enhanced display (`--original` starts with the original one). The key is not passed to the game. It can be moved on the keyboard and mouse screen (section 2b): like every binding, the new input works in play only, and F3 keeps switching unless given to another action. It was F12 at first, Steam's screenshot key (GitHub issue #51).
 - The choice is remembered: Alt+Enter writes `fullscreen=true` in `CRUSADER.CFG` (and removes it when back in a window), and the next start opens the same way.
 - `--fullscreen` starts in fullscreen, without changing the remembered choice.
 - The window is resizable. Title: "Crusader: No Remorse — DECOMP". The game has its own icon (`src/game/res/crusader.ico`, a Windows resource).
@@ -830,12 +905,22 @@ Two small lines are centred at the bottom of the main menu, in the dimmed colour
 1. `PORT V<version>` (French: `PORTAGE V<version>`). A leading `v` in the build version is dropped. The line is hidden if the version is empty.
 2. `GAME DATA V<x.yy> <FR|US>` (French: `DONNEES DU JEU …`). The version is read from `CRUSADER.EXE` (the string "CRUSADER: No Remorse Vx.yy"). If it is not found, the line shows UNKNOWN or UNKNOWN LANGUAGE.
 
-### 12b. Christmas hat
+### 12b. Christmas hat and Christmas rockets
+
+**Option:** CHRISTMAS MODE / MODE NOEL (`christmas`), GAME page, shown only from 24 to 31 December (or with `--christmas`), on by default; written in `CRUSADER.CFG` only when off
+**Files:** `src/engine/ui/christmas_hat.*`, `src/engine/world/christmas_rockets.*`, `src/engine/world/christmas_trees.*`, `src/engine/audio/xmas_bells*` (made from `assets/sounds/xmas-bells.mp3` by `scripts/gen_xmas_bells.py`)
 
 The original No Remorse has no Christmas mode; No Regret plays Christmas music from 24 to 31 December. The port borrows those dates:
 - From **24 to 31 December** (the computer's local date at launch), the Silencer of the main menu wears a red Christmas hat with white fur. It is drawn over the menu's background, in its palette and with its scanlines.
-- **Ctrl+M** (next music track) turns the Christmas mode off until the game is quit: the hat is gone the next time the menu opens.
-- There is no option: outside these dates the menu is the original's.
+- In the game, every rocket in flight (rocket launchers, guided missiles: fire types 3, 9 and 10) is a Christmas bauble, red, gold, blue or green, shaded in the game's palette. Sleigh bells ring while baubles fly, as loud as the nearest one, and stop when the last one lands. The 3D lighting gives a bauble neither the rocket's exhaust light nor its smoke trail.
+- Every shot of an energy weapon in flight (PA-21 and PA-31 lasers, PL-1 plasma, UV-9, EM-4: fire types 5, 6, 0xE and 0xF, the player's and the enemies') is a red and white candy cane that spins as it flies, shaded in the game's palette. The 3D lighting gives a candy cane neither the shot's glow nor its trail. Where it lands, the original impact stays.
+- Where a rocket lands, a firework bursts over its explosion: a shell of sparks of one or two colours that fly out, slow down, fall, twinkle and burn out, with the characteristic crackle: each pop you hear shows as a glittering flash among the sparks. The sparks are drawn in true colour over the scene, lit or not, and with the 3D lighting the burst lights the room in its colours.
+- Little **Christmas trees** stand here and there on the desks and the furniture (desks, tables, metal cabinets): one piece in two, chosen by its place in the map, so the same desks have theirs at every visit and every load. Each stands at a free spot of the top, clear of what is already there (monitors, keyboards, lamps, papers, weapons); a top with no room left has none. A tree has three tiers of branches, a star, a garland, baubles and strings of lights that twinkle, in a pot, in four colour schemes, drawn in the game's palette. With the 3D lighting, the lights and the star glow and each tree lights what is round it, softly. A desk that breaks loses its tree.
+- Nothing changes in the game: the rockets and the energy shots fly, hit and blow up as before, with the same explosion, damage and sound; the trees are only drawn, nothing can touch or pick them up.
+- **Ctrl+M** (next music track) turns the Christmas mode off until the game is quit: the hat is gone the next time the menu opens, and rockets are rockets again, energy shots energy shots.
+- **CHRISTMAS MODE / MODE NOEL** (GAME page of the enhancements window) turns it off for good: those days are then like any other. Turned off in the menu, the hat goes at once; in a mission, the baubles are rockets again, the candy canes energy shots, the trees go, and the bells stop.
+- `--christmas` on the command line makes it Christmas whatever the date (the option still applies).
+- Outside these dates the menu, the rockets and the desks are the original's.
 
 ### 12c. Update notice and news
 
@@ -945,7 +1030,7 @@ The original reads much of its data from the CD and needs it in the drive. The p
 - `--fullscreen`, `--gamma <x>`: see section 11.
 - Test and tooling options, without a window:
   - `--frames N --png out.png [--wav out.wav]`: runs N frames and writes the last image (and the sound);
-  - `--size WxH`, `--scroll DX DY`, `--walk`, `--fire`, `--use ID`;
+  - `--size WxH`, `--scroll DX DY`, `--walk`, `--fire` (a shot every 40 frames), `--fire-hold N` (the fire key held for the first N frames, then released), `--use ID`; with `--lighting`, each frame is lit as in play;
   - `--menu`, `--menu-load`, `--menu-credits`, `--menu-options`, `--menu-gamepad`, `--menu-new`, `--movie NAME`, `--movie-overlay NAME`;
   - `--debug-title`: diagnostics in the window title (FPS, processes, missing intrinsics…).
   - `--perf`: the performance overlay from the start (F11 in play; section 7d).
@@ -965,7 +1050,7 @@ The original reads much of its data from the CD and needs it in the drive. The p
 - Only the lines of known keys are replaced. Other lines (sound card, CD drive, mouse buttons…) are **kept, in their order**.
 - `\r\n` line endings, as the installer writes them.
 - Missing or unreadable file: the defaults of the original data segment (or the US installer defaults, see section 13).
-- **Fresh install**: a file without any key of the Enhancements screen (the original game's file, or none) starts with the settings the port's author plays with: `followplayer`, `directionalmove`, `directionalaim`, `smoothscaling`, `togglerun`, `impactmarks`, `bloodmarks`, `casings`, `barrelleaks`, `glassdebris`, `lighting`, `remainsloot`, `fixoriginalbugs` switched on, `flashlight` off and `viewzoom` x2. The language stays AUTO and the main menu still asks before going online. These keys are then always written (`false` included), so a file the port wrote keeps what the player switched off; in a file written before (when they were written only when set) a missing key still means off.
+- **Fresh install**: a file without any key of the Enhancements screen (the original game's file, or none) starts with the settings the port's author plays with: `followplayer`, `directionalmove`, `directionalaim`, `smoothscaling`, `togglerun`, `impactmarks`, `bloodmarks`, `casings`, `barrelleaks`, `glassdebris`, `scenerydebris`, `lighting`, `remainsloot`, `fixoriginalbugs` switched on, `flashlight` off and `viewzoom` x2. The language stays AUTO and the main menu still asks before going online. These keys are then always written (`false` included), so a file the port wrote keeps what the player switched off; in a file written before (when they were written only when set) a missing key still means off.
 
 **Added keys** (written only when they differ from the default, so the file stays compatible with the original; the fresh install's ones always):
 
@@ -987,6 +1072,7 @@ The original reads much of its data from the CD and needs it in the drive. The p
 | `smoothscaling` | false; a fresh install: true | always |
 | `barrelleaks` | false; a fresh install: true | always |
 | `glassdebris` | false; a fresh install: true | always |
+| `scenerydebris` | false; a fresh install: true | always |
 | `fixoriginalbugs` | false; a fresh install: true | always |
 | `volumetricsmoke` | true | `false` |
 | `flashlight` | true; a fresh install: false | always |

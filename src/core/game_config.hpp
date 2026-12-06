@@ -78,6 +78,9 @@ public:
     // takes the whole screen (more scenery around the camera) instead of the
     // original 640 x 480.
     bool native_resolution = true;
+    // Port addition (Android), written only when set: "widescreen169", original
+    // 480p vertical height in strict 16:9 widescreen (854 x 480).
+    bool widescreen_16_9 = false;
     // Port addition, written when switched off: "autosave", the game saves
     // itself (slot Game::kAutoSave) at the key moments of a mission.
     bool autosave = true;
@@ -105,12 +108,16 @@ public:
     // debris fly the way the shot that broke it went, and blasts blow them
     // away (glass_debris.hpp).
     bool glass_debris = false;
-    // Port addition, written only when set: "lasersight", a red beam from the
+    // Port addition: "scenerydebris", the scenery that breaks bursts into
+    // pieces of what it was made of and held, which blasts blow about
+    // (scenery_debris.hpp).
+    bool scenery_debris = false;
+    // Port addition, written only when set: "lasersight", a beam from the
     // muzzle shows where the next shot goes in the aiming mode, locking on
     // the target it would take (laser_sight.hpp).
     bool laser_sight = false;
-    // Port addition, written only when green: "lasercolor", the laser
-    // sight's colour, red (0) or green (1).
+    // Port addition, written only when not red: "lasercolor", the laser
+    // sight's colour: red (0, the default), green (1) or blue (2).
     int laser_colour = 0;
     // Port addition, a cheat written only when set: "remainsloot", an enemy
     // burnt, melted, electrocuted or blown apart drops beside its remains the
@@ -167,6 +174,11 @@ public:
     // online for a newer version of the port and for its news (news.hpp).
     // -1 (no key) asks the player on the main menu, then 1 or 0.
     int check_updates = -1;
+    // Port addition, written only when off: "christmas", the Christmas mode
+    // from 24 to 31 December (christmas_hat.hpp: the main menu's hat;
+    // christmas_rockets.hpp: the rockets as baubles bursting into fireworks;
+    // No Regret's Christmas music). Off, those days are like any other.
+    bool christmas = true;
     // Port addition, written when not 0: "newsread", the old way to tell the
     // news read, the date of the newest one (UTC seconds); the ones before it
     // are read. Not written any more by the game: it hid a second news of the

@@ -243,6 +243,28 @@ void test_enhancements_pages() {
     CHECK(config.glass_debris && !config.barrel_leaks);
     choose(screen, Entry::GlassDebris);
     CHECK(!config.glass_debris);
+    // Scenery debris: off by default.
+    CHECK(!config.scenery_debris);
+    choose(screen, Entry::SceneryDebris);
+    CHECK(config.scenery_debris && !config.glass_debris);
+    choose(screen, Entry::SceneryDebris);
+    CHECK(!config.scenery_debris);
+    // Scenery debris: off by default.
+    CHECK(!config.scenery_debris);
+    choose(screen, Entry::SceneryDebris);
+    CHECK(config.scenery_debris && !config.glass_debris);
+    choose(screen, Entry::SceneryDebris);
+    CHECK(!config.scenery_debris);
+    // Laser sight, and the colour that cycles red, green, blue.
+    choose(screen, Entry::LaserSight);
+    CHECK(config.laser_sight);
+    CHECK(config.laser_colour == 0);
+    choose(screen, Entry::LaserColour);
+    CHECK(config.laser_colour == 1);
+    choose(screen, Entry::LaserColour);
+    CHECK(config.laser_colour == 2);
+    choose(screen, Entry::LaserColour);
+    CHECK(config.laser_colour == 0);
     // Escape goes back to the first page on the page's row, then closes.
     screen.key(gump_key::kEscape);
     CHECK(screen.page() == Page::Main && screen.focus() == screen.row_of(Entry::Effects) && !screen.closed());
@@ -262,6 +284,17 @@ void test_enhancements_pages() {
     // Language (the repository's files, French data): auto, German, English,
     // French, auto.
     choose(screen, Entry::Game);
+    // The Christmas mode: offered only from 24 to 31 December; then on by
+    // default, the last row before "retour".
+    CHECK(screen.row_of(Entry::Christmas) < 0);
+    EnhancementsScreen::set_christmas_option(true);
+    CHECK(config.christmas && screen.row_of(Entry::Christmas) == static_cast<int>(screen.entries().size()) - 2);
+    choose(screen, Entry::Christmas);
+    CHECK(!config.christmas);
+    choose(screen, Entry::Christmas);
+    CHECK(config.christmas);
+    EnhancementsScreen::set_christmas_option(false);
+    CHECK(screen.row_of(Entry::Christmas) < 0);
     CHECK(std::string(tr("BACK")) == "RETOUR");
     choose(screen, Entry::Language);
     CHECK(config.language == "de" && selected_language().name == "DEUTSCH" && std::string(tr("BACK")) == "ZURUECK");
@@ -422,6 +455,69 @@ void test_keyboard_screen() {
     CHECK(!enh.keyboard() && enh.page() == Page::Controls);
 }
 
+// Port addition (Android): Native Resolution gets a third 16:9 (854x480) state
+// only when EnhancementsScreen::set_widescreen_option(true) is enabled.
+void test_widescreen_option() {
+    FontSet fonts;
+    int pad_focus = 0;
+
+    // Desktop default (switch off): plain on/off toggle, Left/Right do nothing,
+    // and Zoom is greyed out only when native resolution is off.
+    EnhancementsScreen::set_widescreen_option(false);
+    {
+        GameConfig config;
+        config.native_resolution = true;
+        config.widescreen_16_9 = true;  // ignored on desktop
+        EnhancementsScreen screen(fonts, config, pad_focus);
+        choose(screen, Entry::Display);
+        CHECK(!screen.inactive(Entry::Zoom));
+        choose(screen, Entry::Native);
+        CHECK(!config.native_resolution && config.widescreen_16_9 && screen.inactive(Entry::Zoom));
+        screen.key(gump_key::kLeft);
+        screen.key(gump_key::kRight);
+        CHECK(!config.native_resolution && config.widescreen_16_9);
+        screen.key(gump_key::kEnter);
+        CHECK(config.native_resolution && config.widescreen_16_9 && !screen.inactive(Entry::Zoom));
+    }
+
+    // Android (switch on): Enter wraps OFF -> 16:9 -> ON -> OFF;
+    // Left / Right step without wrapping; Zoom is inactive in OFF and 16:9.
+    EnhancementsScreen::set_widescreen_option(true);
+    {
+        GameConfig config;
+        config.native_resolution = false;
+        config.widescreen_16_9 = false;
+        EnhancementsScreen screen(fonts, config, pad_focus);
+        choose(screen, Entry::Display);
+        CHECK(screen.inactive(Entry::Zoom));
+
+        // Enter cycle: OFF -> 16:9 -> ON -> OFF.
+        choose(screen, Entry::Native);
+        CHECK(!config.native_resolution && config.widescreen_16_9 && screen.inactive(Entry::Zoom));
+        screen.key(gump_key::kEnter);
+        CHECK(config.native_resolution && !config.widescreen_16_9 && !screen.inactive(Entry::Zoom));
+        screen.key(gump_key::kEnter);
+        CHECK(!config.native_resolution && !config.widescreen_16_9 && screen.inactive(Entry::Zoom));
+
+        // Right steps OFF -> 16:9 -> ON and stops at ON.
+        screen.key(gump_key::kRight);
+        CHECK(!config.native_resolution && config.widescreen_16_9);
+        screen.key(gump_key::kRight);
+        CHECK(config.native_resolution && !config.widescreen_16_9);
+        screen.key(gump_key::kRight);
+        CHECK(config.native_resolution && !config.widescreen_16_9);
+
+        // Left steps ON -> 16:9 -> OFF and stops at OFF.
+        screen.key(gump_key::kLeft);
+        CHECK(!config.native_resolution && config.widescreen_16_9);
+        screen.key(gump_key::kLeft);
+        CHECK(!config.native_resolution && !config.widescreen_16_9);
+        screen.key(gump_key::kLeft);
+        CHECK(!config.native_resolution && !config.widescreen_16_9);
+    }
+    EnhancementsScreen::set_widescreen_option(false);
+}
+
 int main() {
     set_languages_dir(CRUSADER_LANGUAGES_DIR);  // the French texts (languages/fr/port.txt)
     test_keypad_digit_spacing();
@@ -430,6 +526,7 @@ int main() {
     test_enhancements_pages();
     test_no_regret();
     test_christmas_hat();
+    test_widescreen_option();
     if (failures == 0) std::printf("all ui checks passed\n");
     return failures == 0 ? 0 : 1;
 }

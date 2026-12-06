@@ -91,9 +91,12 @@ std::string quality_label(int quality) {
     return quality <= 0 ? tr("LOW") : quality >= 2 ? tr("HIGH") : tr("MEDIUM");
 }
 constexpr Entry kEffectsEntries[] = {Entry::Impact,      Entry::Blood,       Entry::Casings,
-                                     Entry::BarrelLeaks, Entry::GlassDebris, Entry::LaserSight,
-                                     Entry::LaserColour,                                     Entry::Back};
+                                     Entry::BarrelLeaks, Entry::GlassDebris, Entry::SceneryDebris,
+                                     Entry::LaserSight,  Entry::LaserColour, Entry::Back};
 constexpr Entry kGameEntries[] = {Entry::Autosave, Entry::FixBugs, Entry::Language, Entry::Online, Entry::Back};
+// From 24 to 31 December (EnhancementsScreen::set_christmas_option).
+constexpr Entry kGameEntriesChristmas[] = {Entry::Autosave, Entry::FixBugs, Entry::Language, Entry::Online,
+                                           Entry::Christmas, Entry::Back};
 constexpr Entry kCheatsEntries[] = {Entry::RemainsLoot, Entry::Back};
 constexpr Entry kNoRegretEntries[] = {Entry::FrontRoll, Entry::CrouchedSteps, Entry::Back};
 
@@ -131,6 +134,18 @@ Page page_of(Entry entry) {
 
 }  // namespace
 
+bool EnhancementsScreen::widescreen_option_ = false;
+
+void EnhancementsScreen::set_widescreen_option(bool on) { widescreen_option_ = on; }
+
+bool EnhancementsScreen::widescreen_option() { return widescreen_option_; }
+
+bool EnhancementsScreen::christmas_option_ = false;
+
+void EnhancementsScreen::set_christmas_option(bool on) { christmas_option_ = on; }
+
+bool EnhancementsScreen::christmas_option() { return christmas_option_; }
+
 EnhancementsScreen::EnhancementsScreen(const FontSet& fonts, GameConfig& config, int& pad_focus,
                                        std::function<void()> vibration_preview)
     : fonts_(&fonts), config_(&config), pad_focus_(&pad_focus), vibration_preview_(std::move(vibration_preview)) {}
@@ -142,7 +157,7 @@ std::span<const EnhancementsScreen::Entry> EnhancementsScreen::entries() const {
     case Page::Controls: return kControlsEntries;
     case Page::Display: return kDisplayEntries;
     case Page::Effects: return kEffectsEntries;
-    case Page::Game: return kGameEntries;
+    case Page::Game: return christmas_option_ ? std::span<const Entry>(kGameEntriesChristmas) : std::span<const Entry>(kGameEntries);
     case Page::Cheats: return kCheatsEntries;
     default:
         return no_regret_available() ? std::span<const Entry>(kMainEntriesNoRegret) : std::span<const Entry>(kMainEntries);
@@ -152,11 +167,13 @@ std::span<const EnhancementsScreen::Entry> EnhancementsScreen::entries() const {
 // @orig none: port-only enhancements window
 bool EnhancementsScreen::inactive(Entry entry) const {
     // The 3D lighting's own options: without it, nothing of them is drawn.
-    return (entry == Entry::LightingQuality || entry == Entry::Smoke || entry == Entry::Flashlight ||
-            entry == Entry::CeilingLights || entry == Entry::Ambient) &&
-               !config_->lighting ||
+    return ((entry == Entry::LightingQuality || entry == Entry::Smoke || entry == Entry::Flashlight ||
+             entry == Entry::CeilingLights || entry == Entry::Ambient) &&
+            !config_->lighting) ||
            // The laser sight's colour, without it.
-           (entry == Entry::LaserColour && !config_->laser_sight);
+           (entry == Entry::LaserColour && !config_->laser_sight) ||
+           // Zoom only applies to full native resolution (not 4:3 640x480 or Android's 16:9 854x480).
+           (entry == Entry::Zoom && (!config_->native_resolution || (widescreen_option_ && config_->widescreen_16_9)));
 }
 
 // @orig none: port-only enhancements window
@@ -249,7 +266,8 @@ void EnhancementsScreen::draw(Surface8& screen) const {
             break;
         case Entry::Native:
             name = tr("NATIVE RESOLUTION");
-            on = config_->native_resolution;
+            if (widescreen_option_ && config_->widescreen_16_9) value = "16:9";
+            else on = config_->native_resolution;
             break;
         case Entry::Zoom: {
             name = tr("ZOOM");
@@ -311,13 +329,21 @@ void EnhancementsScreen::draw(Surface8& screen) const {
             name = tr("GLASS DEBRIS");
             on = config_->glass_debris;
             break;
+        case Entry::SceneryDebris:
+            name = tr("SCENERY DEBRIS");
+            on = config_->scenery_debris;
+            break;
         case Entry::LaserSight:
             name = tr("LASER SIGHT");
             on = config_->laser_sight;
             break;
         case Entry::LaserColour:
             name = tr("LASER COLOUR");
-            value = config_->laser_colour == 1 ? tr("GREEN") : tr("RED");
+            switch (config_->laser_colour) {
+            case 1: value = tr("GREEN"); break;
+            case 2: value = tr("BLUE"); break;
+            default: value = tr("RED"); break;
+            }
             break;
         case Entry::Autosave:
             name = tr("AUTOSAVE");
@@ -334,6 +360,10 @@ void EnhancementsScreen::draw(Surface8& screen) const {
         case Entry::Online:
             name = tr("ONLINE NEWS");
             on = config_->check_updates == 1;
+            break;
+        case Entry::Christmas:
+            name = tr("CHRISTMAS MODE");
+            on = config_->christmas;
             break;
         case Entry::RemainsLoot:
             name = tr("LOOT FROM REMAINS");
@@ -420,7 +450,22 @@ void EnhancementsScreen::activate(int row) {
         config_->vibration_intensity = (config_->vibration_intensity + 10) % 110;
         if (vibration_preview_) vibration_preview_();
         break;
-    case Entry::Native: config_->native_resolution = !config_->native_resolution; break;
+    case Entry::Native:
+        if (widescreen_option_) {
+            // Off (640x480), 16:9 (854x480), on (native screen), off.
+            if (!config_->native_resolution && !config_->widescreen_16_9) {
+                config_->widescreen_16_9 = true;
+            } else if (config_->widescreen_16_9) {
+                config_->widescreen_16_9 = false;
+                config_->native_resolution = true;
+            } else {
+                config_->native_resolution = false;
+                config_->widescreen_16_9 = false;
+            }
+        } else {
+            config_->native_resolution = !config_->native_resolution;
+        }
+        break;
     case Entry::Zoom:
         config_->view_zoom_pct = GameConfig::next_view_zoom(config_->view_zoom_pct, config_->view_zoom_limit_pct);
         break;
@@ -448,8 +493,9 @@ void EnhancementsScreen::activate(int row) {
     case Entry::Casings: config_->casings = !config_->casings; break;
     case Entry::BarrelLeaks: config_->barrel_leaks = !config_->barrel_leaks; break;
     case Entry::GlassDebris: config_->glass_debris = !config_->glass_debris; break;
+    case Entry::SceneryDebris: config_->scenery_debris = !config_->scenery_debris; break;
     case Entry::LaserSight: config_->laser_sight = !config_->laser_sight; break;
-    case Entry::LaserColour: config_->laser_colour = config_->laser_colour == 1 ? 0 : 1; break;
+    case Entry::LaserColour: config_->laser_colour = (config_->laser_colour + 1) % 3; break;
     case Entry::Autosave: config_->autosave = !config_->autosave; break;
     case Entry::RemainsLoot: config_->remains_loot = !config_->remains_loot; break;
     case Entry::FrontRoll: config_->front_roll = !config_->front_roll; break;
@@ -465,6 +511,7 @@ void EnhancementsScreen::activate(int row) {
         break;
     }
     case Entry::Online: config_->check_updates = config_->check_updates == 1 ? 0 : 1; break;
+    case Entry::Christmas: config_->christmas = !config_->christmas; break;
     case Entry::Back: back(); break;
     }
 }
@@ -482,6 +529,7 @@ void EnhancementsScreen::key(std::uint16_t code) {
         return;
     }
     if (closed_) return;
+    const bool on_native = widescreen_option_ && row_of(Entry::Native) == focus_;
     const bool on_intensity = row_of(Entry::VibrationIntensity) == focus_;
     const bool on_ambient = row_of(Entry::Ambient) == focus_ && !inactive(Entry::Ambient);
     const bool on_quality = row_of(Entry::LightingQuality) == focus_ && !inactive(Entry::LightingQuality);
@@ -497,7 +545,16 @@ void EnhancementsScreen::key(std::uint16_t code) {
         }
         if (on_ambient) config_->ambient_light = std::max(config_->ambient_light - 5, 0);
         if (on_quality) config_->lighting_quality = std::clamp(config_->lighting_quality - 1, 0, 2);
-        if (on_laser_colour) config_->laser_colour = 0;
+        if (on_laser_colour) config_->laser_colour = (config_->laser_colour + 2) % 3;
+        if (on_native) {
+            if (config_->widescreen_16_9) {
+                config_->widescreen_16_9 = false;
+                config_->native_resolution = false;
+            } else if (config_->native_resolution) {
+                config_->native_resolution = false;
+                config_->widescreen_16_9 = true;
+            }
+        }
         break;
     case gump_key::kRight:
     case '6':
@@ -507,7 +564,15 @@ void EnhancementsScreen::key(std::uint16_t code) {
         }
         if (on_ambient) config_->ambient_light = std::min(config_->ambient_light + 5, 100);
         if (on_quality) config_->lighting_quality = std::clamp(config_->lighting_quality + 1, 0, 2);
-        if (on_laser_colour) config_->laser_colour = 1;
+        if (on_laser_colour) config_->laser_colour = (config_->laser_colour + 1) % 3;
+        if (on_native) {
+            if (!config_->native_resolution && !config_->widescreen_16_9) {
+                config_->widescreen_16_9 = true;
+            } else if (config_->widescreen_16_9) {
+                config_->widescreen_16_9 = false;
+                config_->native_resolution = true;
+            }
+        }
         break;
     case gump_key::kUp:
     case '8': focus_ = std::max(focus_ - 1, 0); break;

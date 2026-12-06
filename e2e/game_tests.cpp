@@ -23,6 +23,7 @@
 #include "engine/world/auto_firer.hpp"
 #include "engine/world/chargers.hpp"
 #include "engine/world/collision.hpp"
+#include "engine/world/christmas_rockets.hpp"
 #include "engine/world/glass_debris.hpp"
 #include "engine/world/item_damage.hpp"
 #include "engine/world/gravity.hpp"
@@ -4200,6 +4201,117 @@ Pid fire_from_muzzle(Game& game, ObjId shooter, int dir, int fire_type, bool aim
         }
     }
     return fire_weapon(game.kernel(), w, game.animations(), shooter, m.x, m.y, m.z, dir, fire_type, aim);
+}
+
+// Port lighting (smoke): a firearm's barrel heats up with a long burst, and
+// once the player stops firing, a thread as thin as a cigarette's rises from
+// the muzzle of the weapon as drawn (WPNOVLAY.DAT), whatever the direction,
+// until it cools down; never while firing, never after a short burst, never
+// from an energy weapon. Save 13 (the shotgun): a real shot in the
+// direction, then the burst at 6 shots a second (10 frames apart).
+void test_hot_barrel_smoke(const std::filesystem::path& data) {
+    constexpr float kThread = 4;  // the noise feature of the thread's puffs
+    struct Run {
+        int fire_type;
+        int shots;
+        bool smokes;
+        int dir;  // -1: as the save has it
+    };
+    std::vector<Run> runs{{0xB, 16, true, -1}, {1, 16, true, -1}, {0xB, 8, false, -1}, {5, 16, false, -1}};
+    // The first run, drawn all along, checks that it smokes only once stopped.
+    for (int dir = 0; dir < 16; dir += 2) runs.push_back({0xB, 16, true, dir});
+    bool first = true;
+    for (const Run& run : runs) {
+        Game game(data, test_saves(data));
+        game.config().lighting = true;
+        game.config().volumetric_smoke = true;
+        game.load_save(13);
+        World& w = game.world();
+        Surface8 screen(Game::kScreenWidth, Game::kScreenHeight);
+        std::vector<std::uint32_t> argb;
+        auto frame = [&] {
+            game.update(kFrameUs);
+            game.render(screen);
+            game.render_lit(screen, argb);
+        };
+        const auto threads = [&] {
+            std::vector<PuffState> out;
+            for (const PuffState& p : game.lighting()->puffs_shown())
+                if (p.feature == kThread) out.push_back(p);
+            return out;
+        };
+        // In guard, facing the direction: a real shot there.
+        settle(game);
+        if (run.dir >= 0) w.npc_record(1)[npc::kDirection] = static_cast<std::uint8_t>(run.dir);
+        const int before = game.shots_fired();
+        game.key(0x39, false, true, 0, ' ');
+        for (int f = 0; f < 300 && game.shots_fired() == before; ++f) game.update(kFrameUs);
+        game.key(0x39, false, false, 0, 0);
+        settle(game);
+        const int dir = w.npc_direction(1) & 0xF;
+        CHECK(run.dir < 0 || dir == run.dir);
+        frame();  // the lighting is made at the first lit frame
+        // The first run is drawn all along; the others (lit frames are slow)
+        // only the last half second before the check.
+        bool while_firing = false;
+        for (int shot = 0; shot < run.shots; ++shot) {
+            fire_from_muzzle(game, 1, dir, run.fire_type, false);
+            for (int f = 0; f < 10; ++f) {
+                if (!first) {
+                    game.update(kFrameUs);
+                    continue;
+                }
+                frame();
+                while_firing = while_firing || !threads().empty();
+            }
+        }
+        // Stopped: 3 seconds on, the thread from the muzzle as drawn.
+        for (int f = 0; f < 60 * 3; ++f) {
+            if (first || f >= 60 * 3 - 30) frame();
+            else game.update(kFrameUs);
+        }
+        const auto stopped = threads();
+        const auto& tip = game.gun_tip();
+        float miss = -1, top = 0;
+        const GameState& s = w.state;
+        const PuffState* youngest = nullptr;
+        for (const PuffState& p : stopped) {
+            if (!youngest || p.time < youngest->time) youngest = &p;
+            if (tip) top = std::max(top, (p.centre.z - tip->at.z * kLightZScale) / kLightZScale);
+        }
+        if (youngest && tip) {
+            const float sx = (youngest->centre.x - youngest->centre.y) * 0.25f - s.view_left;
+            const float sy = (youngest->centre.x + youngest->centre.y) * 0.125f - youngest->centre.z / kLightZScale -
+                             s.view_top;
+            miss = std::hypot(sx - tip->sx, sy - tip->sy);
+        }
+        if (const char* out = std::getenv("TRAIL_SHOTS")) {
+            std::vector<std::uint8_t> rgb(argb.size() * 3);
+            for (std::size_t i = 0; i < argb.size(); ++i) {
+                rgb[i * 3] = std::uint8_t(argb[i] >> 16), rgb[i * 3 + 1] = std::uint8_t(argb[i] >> 8);
+                rgb[i * 3 + 2] = std::uint8_t(argb[i]);
+            }
+            write_png_rgb(std::filesystem::path(out) / ("hot-barrel-" + std::to_string(run.fire_type) + "-" +
+                                                        std::to_string(run.shots) + "-dir" + std::to_string(dir) +
+                                                        ".png"),
+                          screen.width, screen.height, rgb.data());
+        }
+        std::printf("hot barrel: fire type %d, %d shots, direction %d: smoke while firing %d; stopped: %zu puffs, "
+                    "youngest %.1f px from the muzzle drawn at %d,%d, up to %.0f above\n",
+                    run.fire_type, run.shots, dir, while_firing, stopped.size(), miss, tip ? tip->sx : -1,
+                    tip ? tip->sy : -1, top);
+        CHECK(!while_firing && tip.has_value());
+        if (run.smokes) CHECK(!stopped.empty() && miss >= 0 && miss < 3 && (!first || top > 10));
+        else CHECK(stopped.empty());
+        if (first) {
+            // Cooled down, long after.
+            for (int f = 0; f < 60 * 12; ++f) game.update(kFrameUs);
+            for (int f = 0; f < 10; ++f) frame();
+            std::printf("hot barrel: %zu puffs 12 s later\n", threads().size());
+            CHECK(threads().empty());
+            first = false;
+        }
+    }
 }
 
 void test_shot_kills(const std::filesystem::path& data) {
@@ -8518,6 +8630,350 @@ void test_courier_keycard(const std::filesystem::path& data) {
 // way the shot went, and come to rest scattered there, the pile in their
 // middle; a blast beside them throws them away; an explosive shot throws
 // another wall's further. GLASS_SHOTS=<folder>: pictures.
+// The Christmas mode (christmas_rockets.hpp): a rocket (fire type 3) flies
+// as a bauble, the bells ringing while it flies; where it lands a firework
+// bursts, crackles in flashes and burns out, and the bells stop. Without the
+// Christmas mode, a rocket is a rocket. Save 13; the first direction the
+// rocket flies at least a sixth of a second in. CHRISTMAS_SHOTS: a folder
+// for pictures of the flight and the burst, unlit then lit.
+void test_christmas_rockets(const std::filesystem::path& data) {
+    const char* out = std::getenv("CHRISTMAS_SHOTS");
+    for (int pass = 0; pass < 2; ++pass) {
+        const bool lit = pass == 1;
+        bool done = false;
+        for (int dir = 0; dir < 16 && !done; dir += 2) {
+            Game game(data, test_saves(data));
+            game.set_christmas(true);
+            game.config().christmas = true;  // the user's CRUSADER.CFG may turn it off
+            game.config().lighting = lit;
+            game.load_save(13);
+            settle(game);
+            World& w = game.world();
+            Surface8 screen(Game::kScreenWidth, Game::kScreenHeight);
+            std::vector<std::uint32_t> argb;
+            const ChristmasRockets& xmas = game.christmas_rockets();
+            const auto shot = [&](const std::string& name) {
+                if (!out) return;
+                const bool ready = game.render_lit(screen, argb);
+                if (game.render_christmas(screen, argb, ready) || ready) {
+                    std::vector<std::uint8_t> rgb(argb.size() * 3);
+                    for (std::size_t i = 0; i < argb.size(); ++i) {
+                        rgb[i * 3] = static_cast<std::uint8_t>(argb[i] >> 16);
+                        rgb[i * 3 + 1] = static_cast<std::uint8_t>(argb[i] >> 8);
+                        rgb[i * 3 + 2] = static_cast<std::uint8_t>(argb[i]);
+                    }
+                    write_png_rgb(std::filesystem::path(out) / ((lit ? "lit-" : "") + name), screen.width,
+                                  screen.height, rgb.data());
+                } else {
+                    write_png(std::filesystem::path(out) / ((lit ? "lit-" : "") + name), screen, game.palette());
+                }
+            };
+            const auto rocket = [&] {
+                ObjId found = 0;
+                game.kernel().for_each_process([&](const Process& p) {
+                    if (p.type() != ProjectileProcess::kType) return;
+                    const ObjId sprite = static_cast<const ProjectileProcess&>(p).sprite();
+                    if (const Item* item = w.get(sprite); item && is_rocket_sprite(*item)) found = sprite;
+                });
+                return found;
+            };
+            fire_from_muzzle(game, 1, dir, 3, false);
+            int flying = 0, rang = 0, burst_at = -1;
+            std::size_t most_glitter = 0;
+            bool burnt_out = false;
+            for (int f = 0; f < 400; ++f) {
+                game.update(kFrameUs);
+                game.render(screen);
+                if (rocket()) {
+                    ++flying;
+                    rang += xmas.ringing();
+                    if (flying == 5) shot("xmas-1-bauble.png");
+                } else if (burst_at < 0 && !xmas.bursts().empty()) {
+                    burst_at = f;
+                }
+                most_glitter = std::max(most_glitter, xmas.glitter().size());
+                if (burst_at >= 0) {
+                    const int t = f - burst_at;
+                    if (t == 4) shot("xmas-2-burst.png");
+                    if (t == 30) shot("xmas-3-spread.png");
+                    if (t == 60) shot("xmas-4-crackle.png");
+                    if (t == 90) shot("xmas-5-falling.png");
+                    if (!xmas.active()) {
+                        burnt_out = true;
+                        break;
+                    }
+                }
+            }
+            if (flying < 10) continue;
+            done = true;
+            const bool sound = game.audio() != nullptr;
+            std::printf("christmas rockets%s: direction %d, flew %d frames (bells %d), burst %d frames after firing, "
+                        "%zu flashes at most, sound %d\n",
+                        lit ? " (lit)" : "", dir, flying, rang, burst_at, most_glitter, sound);
+            CHECK(burst_at > 0);
+            CHECK(!sound || rang >= flying - 1);
+            CHECK(!xmas.ringing());
+            CHECK(most_glitter >= 3);
+            CHECK(burnt_out);
+            CHECK(game.machine().faults().empty());
+            if (lit) continue;
+            // Without the Christmas mode, no firework: not the date, or the
+            // date with the option off (GameConfig::christmas).
+            for (const bool date : {false, true}) {
+                Game plain(data, test_saves(data));
+                plain.set_christmas(date);
+                plain.config().christmas = !date;
+                plain.load_save(13);
+                settle(plain);
+                CHECK(!plain.christmas_on());
+                fire_from_muzzle(plain, 1, dir, 3, false);
+                bool any = false;
+                for (int f = 0; f < 200; ++f) {
+                    plain.update(kFrameUs);
+                    plain.render(screen);
+                    any = any || plain.christmas_rockets().active() || plain.christmas_rockets().ringing();
+                }
+                CHECK(!any);
+            }
+        }
+        CHECK(done);
+    }
+}
+
+// The Christmas mode (christmas_rockets.hpp): the shots of the energy
+// weapons (fire types 5, 6, 0xE, 0xF) fly as candy canes that spin, drawn
+// where the shot is; without the Christmas mode, as they were. Save 13; the
+// first direction each flies at least 4 frames in. CHRISTMAS_SHOTS: a folder
+// for pictures of the flight.
+void test_christmas_candy_canes(const std::filesystem::path& data) {
+    const char* out = std::getenv("CHRISTMAS_SHOTS");
+    for (const int fire_type : {5, 6, 0xE, 0xF}) {
+        bool done = false;
+        for (int dir = 0; dir < 16 && !done; dir += 2) {
+            // How much of the candy cane is seen where the shot is, at best.
+            double seen[2] = {0, 0};
+            int turns[2] = {-1, -1};
+            int flying = 0;
+            for (const bool christmas : {true, false}) {
+                Game game(data, test_saves(data));
+                game.set_christmas(christmas);
+                game.config().christmas = christmas;  // the user's CRUSADER.CFG may turn it off
+                game.config().lighting = false;
+                game.load_save(13);
+                settle(game);
+                World& w = game.world();
+                Surface8 screen(Game::kScreenWidth, Game::kScreenHeight);
+                ChristmasRockets art;
+                fire_from_muzzle(game, 1, dir, fire_type, false);
+                int frames = 0;
+                std::vector<int> angles;
+                for (int f = 0; f < 120; ++f) {
+                    game.update(kFrameUs);
+                    game.render(screen);
+                    ObjId sprite = 0;
+                    game.kernel().for_each_process([&](const Process& p) {
+                        if (p.type() != ProjectileProcess::kType) return;
+                        const ObjId id = static_cast<const ProjectileProcess&>(p).sprite();
+                        if (const Item* item = w.get(id); item && is_energy_shot_sprite(*item)) sprite = id;
+                    });
+                    const Item* item = w.get(sprite);
+                    if (!item) {
+                        if (frames > 0) break;
+                        continue;
+                    }
+                    ++frames;
+                    const int turn = ChristmasRockets::cane_turn(sprite, game.kernel().ticks());
+                    angles.push_back(turn);
+                    const ShapeFrame& cane = art.candy_cane(turn, w.state.game_palette);
+                    const World::Point at = w.location(*item);
+                    const int sx = (at.x - at.y) / 2 - w.state.view_left, sy = (at.x + at.y) / 4 - at.z - w.state.view_top;
+                    double best = 0;
+                    for (int oy = -2; oy <= 2; ++oy) {
+                        for (int ox = -2; ox <= 2; ++ox) {
+                            int opaque = 0, same = 0;
+                            for (int y = 0; y < cane.height; ++y) {
+                                for (int x = 0; x < cane.width; ++x) {
+                                    const int c = cane.pixel(x, y);
+                                    const int px = sx + ox - cane.xoff + x, py = sy + oy - cane.yoff + y;
+                                    if (c < 0 || px < 0 || py < 0 || px >= screen.width || py >= screen.height) continue;
+                                    ++opaque;
+                                    same += screen.pixels[static_cast<std::size_t>(py) * screen.width + px] == c;
+                                }
+                            }
+                            if (opaque > 0) best = std::max(best, double(same) / opaque);
+                        }
+                    }
+                    seen[!christmas] = std::max(seen[!christmas], best);
+                    if (out && frames == 3) {
+                        char name[64];
+                        std::snprintf(name, sizeof name, "cane-%X-%s.png", fire_type, christmas ? "xmas" : "plain");
+                        write_png(std::filesystem::path(out) / name, screen, game.palette());
+                    }
+                }
+                if (christmas) {
+                    flying = frames;
+                    std::sort(angles.begin(), angles.end());
+                    turns[0] = static_cast<int>(std::unique(angles.begin(), angles.end()) - angles.begin());
+                } else {
+                    turns[1] = frames;
+                }
+                CHECK(game.machine().faults().empty());
+                if (flying < 4) break;
+            }
+            if (flying < 4) continue;
+            done = true;
+            std::printf("christmas candy canes: fire type %X, direction %d, flew %d frames in %d angles, cane seen %.0f%% "
+                        "(%.0f%% without the Christmas mode)\n",
+                        fire_type, dir, flying, turns[0], seen[0] * 100, seen[1] * 100);
+            CHECK(seen[0] > 0.8);
+            CHECK(seen[1] < 0.3);
+            CHECK(turns[0] >= 2 || flying < 6);
+        }
+        CHECK(done);
+    }
+}
+
+// The Christmas mode (christmas_trees.hpp): little Christmas trees stand on
+// desks and furniture in view, one piece in two, on the top, clear of what
+// is on it; they are seen where they stand, stay where they are, twinkle,
+// and light up with the 3D lighting; without the Christmas mode, none.
+// The test saves; CHRISTMAS_SHOTS: a folder for pictures, unlit then lit.
+void test_christmas_trees(const std::filesystem::path& data) {
+    const char* out = std::getenv("CHRISTMAS_SHOTS");
+    const std::vector<std::string> saves = {"SAVEGAME.1", "SAVEGAME.5", "SAVEGAME.6", "SAVEGAME.7",
+                                            "mission10-chimiste-vivant.sav", "mission6-murs-de-verre.sav",
+                                            "issue45-salle-generateurs-murs-mission13.sav"};
+    const auto to_rgb = [](const std::vector<std::uint32_t>& argb) {
+        std::vector<std::uint8_t> rgb(argb.size() * 3);
+        for (std::size_t i = 0; i < argb.size(); ++i) {
+            rgb[i * 3] = static_cast<std::uint8_t>(argb[i] >> 16);
+            rgb[i * 3 + 1] = static_cast<std::uint8_t>(argb[i] >> 8);
+            rgb[i * 3 + 2] = static_cast<std::uint8_t>(argb[i]);
+        }
+        return rgb;
+    };
+    int saves_with_trees = 0, furniture_total = 0, trees_total = 0;
+    double best_seen = 0;
+    for (const std::string& save : saves) {
+        if (!std::filesystem::exists(test_saves(data) / save)) continue;
+        Game game(data, test_saves(data));
+        game.set_christmas(true);
+        game.config().christmas = true;  // the user's CRUSADER.CFG may turn it off
+        game.config().lighting = false;
+        game.load_save_file(test_saves(data) / save);
+        settle(game);
+        World& w = game.world();
+        Surface8 screen(Game::kScreenWidth, Game::kScreenHeight);
+        // The piece of furniture with the most others round it.
+        std::vector<const Item*> pieces;
+        w.for_each([&](const Item& item) {
+            if (!item.parent && !item.off_map && ChristmasTrees::is_furniture(item.shape, item.frame))
+                pieces.push_back(&item);
+        });
+        const Item* busiest = nullptr;
+        std::size_t most = 0;
+        for (const Item* a : pieces) {
+            const std::size_t n = static_cast<std::size_t>(std::count_if(pieces.begin(), pieces.end(), [&](const Item* b) {
+                return std::abs(a->x - b->x) + std::abs(a->y - b->y) < 400 && std::abs(a->z - b->z) < 8;
+            }));
+            if (n > most) most = n, busiest = a;
+        }
+        // The camera on it.
+        const auto look = [&] {
+            if (busiest) w.set_camera(busiest->x, busiest->y, busiest->z);
+        };
+        look();
+        game.render(screen);
+        const ChristmasTrees& trees = game.christmas_trees();
+        const std::vector<ChristmasTrees::Tree> first = trees.trees();
+        // The furniture in view, and the trees on it.
+        int furniture = 0;
+        w.for_each([&](const Item& item) {
+            if (item.parent || item.off_map || !ChristmasTrees::is_furniture(item.shape, item.frame)) return;
+            const int sx = (item.x - item.y) / 2 - w.state.view_left, sy = (item.x + item.y) / 4 - item.z - w.state.view_top;
+            if (sx >= 0 && sy >= 0 && sx < screen.width && sy < screen.height) ++furniture;
+        });
+        ChristmasTrees art;
+        double seen = 0;
+        for (const ChristmasTrees::Tree& t : first) {
+            const Item* host = w.get(t.host);
+            CHECK(host && ChristmasTrees::is_furniture(host->shape, host->frame) &&
+                  ChristmasTrees::chosen(*host, w.current_map()));
+            if (!host) continue;
+            // On the top, within it.
+            const ShapeInfo* info = w.shape_info(host->shape);
+            const bool mirrored = host->flags & kItemFlipped;
+            const int fx = (mirrored ? info->footpad_y : info->footpad_x) * kFootpadXY;
+            const int fy = (mirrored ? info->footpad_x : info->footpad_y) * kFootpadXY;
+            CHECK(t.z == host->z + info->footpad_z * kFootpadZ);
+            CHECK(t.x <= host->x * 2 && t.x - ChristmasTrees::kSide >= host->x * 2 - fx);
+            CHECK(t.y <= host->y * 2 && t.y - ChristmasTrees::kSide >= host->y * 2 - fy);
+            // How much of it shows where it stands.
+            const ShapeFrame& f = art.frame(t.variant, ChristmasTrees::twinkle(t, game.kernel().ticks()), w.state.game_palette);
+            const int sx = ((t.x - t.y) >> 2) - w.state.view_left, sy = ((t.x + t.y) >> 3) - t.z - w.state.view_top;
+            int opaque = 0, same = 0;
+            for (int y = 0; y < f.height; ++y) {
+                for (int x = 0; x < f.width; ++x) {
+                    const int c = f.pixel(x, y), px = sx - f.xoff + x, py = sy - f.yoff + y;
+                    if (c < 0 || px < 0 || py < 0 || px >= screen.width || py >= screen.height) continue;
+                    ++opaque;
+                    same += screen.pixels[static_cast<std::size_t>(py) * screen.width + px] == c;
+                }
+            }
+            if (opaque > f.width * f.height / 3) seen = std::max(seen, double(same) / opaque);
+        }
+        // They stay where they are, and twinkle.
+        std::set<int> twinkles;
+        for (int i = 0; i < 60; ++i) {
+            game.update(kFrameUs);
+            look();
+            game.render(screen);
+            for (const ChristmasTrees::Tree& t : trees.trees()) twinkles.insert(ChristmasTrees::twinkle(t, game.kernel().ticks()));
+        }
+        bool same_place = true;
+        for (const ChristmasTrees::Tree& t : first) {
+            const bool still = std::any_of(trees.trees().begin(), trees.trees().end(), [&](const ChristmasTrees::Tree& u) {
+                return u.host == t.host && u.x == t.x && u.y == t.y && u.z == t.z && u.variant == t.variant;
+            });
+            same_place = same_place && still;
+        }
+        CHECK(same_place);
+        CHECK(first.empty() || twinkles.size() >= 2);
+        std::printf("christmas trees: %s map %d, %d pieces of furniture in view (%zu near), %zu trees, seen %.0f%%\n", save.c_str(),
+                    w.current_map(), furniture, most, first.size(), seen * 100);
+        furniture_total += furniture;
+        trees_total += static_cast<int>(first.size());
+        saves_with_trees += !first.empty();
+        best_seen = std::max(best_seen, seen);
+        if (out && !first.empty()) {
+            write_png(std::filesystem::path(out) / ("trees-" + save + ".png"), screen, game.palette());
+            game.config().lighting = true;
+            look();
+            game.render(screen);
+            std::vector<std::uint32_t> argb;
+            if (game.render_lit(screen, argb)) {
+                const std::vector<std::uint8_t> rgb = to_rgb(argb);
+                write_png_rgb(std::filesystem::path(out) / ("lit-trees-" + save + ".png"), screen.width, screen.height,
+                              rgb.data());
+            }
+        }
+        CHECK(game.machine().faults().empty());
+        // Without the Christmas mode, none.
+        Game plain(data, test_saves(data));
+        plain.set_christmas(false);
+        plain.config().christmas = true;
+        plain.load_save_file(test_saves(data) / save);
+        settle(plain);
+        plain.render(screen);
+        CHECK(plain.christmas_trees().trees().empty());
+    }
+    std::printf("christmas trees: %d trees on %d pieces of furniture in view, in %d saves, best seen %.0f%%\n",
+                trees_total, furniture_total, saves_with_trees, best_seen * 100);
+    CHECK(saves_with_trees >= 2);
+    CHECK(trees_total * 100 >= furniture_total * 20 && trees_total * 100 <= furniture_total * 80);
+    CHECK(best_seen > 0.9);
+}
+
 void test_glass_debris(const std::filesystem::path& data) {
     constexpr ObjId kWall = 4261;
     Game game(data, test_saves(data));
@@ -8656,6 +9112,444 @@ void test_glass_debris(const std::filesystem::path& data) {
     CHECK(game.machine().faults().empty() && game.machine().unbound_intrinsic_calls().empty());
 }
 
+// Scenery debris (GameConfig::scenery_debris): a drinks machine shot from
+// the east bursts into cans, glass and pieces of itself that fly west, the
+// way the shot went, and come to rest; a blast beside them throws them away
+// from it, and so does an explosion without splash damage; a shot that lands
+// among them kicks them. A wooden crate gives splinters and electronics.
+// SCENERY_SHOTS=<folder>: pictures. SCENERY_SCAN=1: lists the machines and
+// crates of the test saves near the Silencer.
+void test_scenery_debris(const std::filesystem::path& data) {
+    const auto wanted = [](std::uint16_t s) { return s == 0x094 || s == 0x09A || s == 0x1FD || s == 0x1FE; };
+    if (std::getenv("SCENERY_SCAN")) {
+        for (const auto& e : std::filesystem::directory_iterator(test_saves(data))) {
+            Game game(data, test_saves(data));
+            try {
+                game.load_save_file(e.path());
+            } catch (const std::exception&) {
+                continue;
+            }
+            World& w = game.world();
+            const Item* me = w.get(1);
+            if (!me) continue;
+            w.for_each([&](const Item& i) {
+                const bool robot = is_npc_id(i.id) && !takes_full_bullet_damage(i.shape) && w.npc_hp(i.id) > 0;
+                if ((!wanted(i.shape) && !robot) || i.parent || !(i.flags & kItemFastArea)) return;
+                std::printf("  %s: %u shape %03X frame %u, %d %d %d from the Silencer\n",
+                            e.path().filename().string().c_str(), i.id, i.shape, i.frame, i.x - me->x, i.y - me->y,
+                            (i.z & 0xFF) - (me->z & 0xFF));
+            });
+        }
+        return;
+    }
+    constexpr ObjId kMachine = 2192, kCrate = 2187;
+    const std::filesystem::path save = test_saves(data) / "issue15-tourelle-ne-tire-pas-SAVEGAME.13.sav";
+    using Bit = SceneryDebris::Bit;
+    using Piece = SceneryDebris::Piece;
+    Game game(data, test_saves(data));
+    game.config().scenery_debris = true;
+    game.config().glass_debris = false;
+    game.load_save_file(save);
+    World& w = game.world();
+    const SceneryDebris& debris = game.scenery_debris();
+    CHECK(debris.art_count(Bit::Can) >= 3 && debris.art_count(Bit::Circuit) >= 3);
+    const char* shots = std::getenv("SCENERY_SHOTS");
+    Surface8 screen(Game::kScreenWidth, Game::kScreenHeight);
+    const auto run = [&](int frames) {
+        for (int f = 0; f < frames; ++f) {
+            game.update(kFrameUs);
+            game.render(screen);
+        }
+    };
+    const auto shot = [&](const char* name) {
+        if (shots) write_png(std::filesystem::path(shots) / name, screen, game.palette());
+    };
+    const auto count = [&](Bit bit, std::uint16_t source) {
+        std::size_t n = 0;
+        for (const Piece& p : debris.pieces()) n += p.bit == bit && p.source == source;
+        return n;
+    };
+    // The middle of the item's box.
+    const auto centre = [&](const Item& item, double& x, double& y) {
+        const debris::Footprint f = debris::footprint(w, item);
+        x = item.x - f.w / 2.0;
+        y = item.y - f.d / 2.0;
+    };
+    // The middle of the pieces of `source`, and how far they lie from (x, y) on average.
+    const auto middle = [&](std::uint16_t source, double x, double y, double& mx, double& my) {
+        mx = my = 0;
+        double far = 0;
+        int n = 0;
+        for (const Piece& p : debris.pieces())
+            if (p.source == source) {
+                mx += p.x;
+                my += p.y;
+                far += std::hypot(p.x - x, p.y - y);
+                ++n;
+            }
+        if (n) {
+            mx /= n;
+            my /= n;
+            far /= n;
+        }
+        return far;
+    };
+    // A bullet (fire type 2) flying south hits the item's north face, as
+    // ProjectileProcess::impact deals it (the wall is north of them, the room
+    // south).
+    const auto shoot_south = [&](Game& g, ObjId id) {
+        World& gw = g.world();
+        const World::Point at = gw.location(*gw.get(id));
+        const debris::Footprint f = debris::footprint(gw, *gw.get(id));
+        const World::Point face{at.x - f.w / 2, at.y - f.d, (at.z & 0xFF) + std::min(f.h, 24)};
+        gw.hooks().item_hit({id, 2, false, face.x, face.y - 300, face.z, face.x, face.y, face.z});
+        apply_damage(g.kernel(), gw, g.animations(), id, 1, 8, 250, 2, &face);
+    };
+
+    // A wooden crate (a little explosion, no splash damage): splinters and
+    // the electronics it held, flying south.
+    const Item* crate = w.get(kCrate);
+    CHECK(crate && crate->shape == 0x1FD);
+    if (!crate) return;
+    double cx = 0, cy = 0, mx = 0, my = 0;
+    centre(*crate, cx, cy);
+    w.move_item(1, crate->x + 96, crate->y + 64, crate->z & 0xFF);
+    run(2);
+    shoot_south(game, kCrate);
+    const std::size_t crate_flying = debris.moving();
+    run(10);
+    shot("scenery-1-crate-breaking.png");
+    run(400);
+    shot("scenery-2-crate-broken.png");
+    const std::size_t splinters = count(Bit::Splinter, 0x1FD), boards = count(Bit::Circuit, 0x1FD),
+                      chips = count(Bit::Chip, 0x1FD), wires = count(Bit::Wire, 0x1FD),
+                      crate_bits = count(Bit::Fragment, 0x1FD);
+    const double crate_far = middle(0x1FD, cx, cy, mx, my);
+    std::printf("scenery debris: crate: %zu splinters, %zu boards, %zu chips, %zu wires, %zu pieces of it, %zu "
+                "flying; their middle %.0f south of it, %.0f from it on average\n",
+                splinters, boards, chips, wires, crate_bits, crate_flying, my - cy, crate_far);
+    CHECK(w.get(kCrate) == nullptr || w.get(kCrate)->shape != 0x1FD);
+    CHECK(splinters == 8 && boards == 2 && chips == 2 && wires == 2 && crate_bits >= 3);
+    CHECK(crate_flying == debris.pieces().size() && debris.moving() == 0);
+    CHECK(my - cy > 8 && crate_far > 15);
+
+    // A drinks machine blows up (a large explosion with splash damage): cans,
+    // glass and pieces of it all round.
+    const Item* machine = w.get(kMachine);
+    CHECK(machine && machine->shape == 0x09A);
+    if (!machine) return;
+    centre(*machine, cx, cy);
+    w.move_item(1, machine->x + 96, machine->y + 64, machine->z & 0xFF);
+    run(2);
+    shoot_south(game, kMachine);
+    const std::size_t cans = count(Bit::Can, 0x09A), glass = count(Bit::Glass, 0x09A),
+                      machine_bits = count(Bit::Fragment, 0x09A);
+    // It blew up: some of its pieces burn, then go out charred.
+    const auto alight = [&](std::uint16_t source, bool charred) {
+        std::size_t n = 0;
+        for (const Piece& p : debris.pieces()) n += p.source == source && p.burn_until != 0 && p.charred == charred;
+        return n;
+    };
+    const std::size_t burning = alight(0x09A, false);
+    // SCENERY_SHOTS: the pieces of it side by side, on grey.
+    const auto sheet = [&](const char* name, std::uint16_t source) {
+        if (!shots) return;
+        Surface8 s(320, 120);
+        s.clear(0x1B);
+        int x = 4, y = 4, row = 0;
+        for (const Piece& p : debris.pieces()) {
+            if (p.source != source) continue;
+            const ShapeFrame& f = p.art->frame;
+            if (x + f.width + 4 > s.width) x = 4, y += row + 4, row = 0;
+            f.draw(s, x + f.xoff, y + f.yoff);
+            x += f.width + 4;
+            row = std::max(row, f.height);
+        }
+        write_png(std::filesystem::path(shots) / name, s, game.palette());
+    };
+    sheet("scenery-3b-machine-pieces.png", 0x09A);
+    run(12);
+    shot("scenery-3-machine-breaking.png");
+    run(400);
+    shot("scenery-4-machine-broken.png");
+    sheet("scenery-4b-machine-pieces-burnt.png", 0x09A);
+    const double machine_far = middle(0x09A, cx, cy, mx, my);
+    run(800);
+    const std::size_t charred = alight(0x09A, true), still = alight(0x09A, false);
+    std::printf("scenery debris: machine: %zu cans, %zu glass, %zu pieces of it; %zu pieces in all, %.0f from it on "
+                "average; %zu alight, charred %zu, still burning %zu\n",
+                cans, glass, machine_bits, debris.pieces().size(), machine_far, burning, charred, still);
+    CHECK(burning >= 2 && charred == burning && still == 0);
+    CHECK(w.get(kMachine) == nullptr || w.get(kMachine)->shape != 0x09A);
+    CHECK(cans == 8 && glass == 3 && machine_bits >= 3);
+    CHECK(debris.moving() == 0 && machine_far > 20);
+
+    // How many pieces a blast at `at` threw, and how many of them lie further
+    // from it after: nearly all.
+    const auto blown_away = [&](const World::Point& at, const std::function<void()>& blast, const char* picture,
+                                std::size_t& blown) {
+        std::vector<double> before;
+        for (const Piece& p : debris.pieces()) before.push_back(std::hypot(p.x - at.x, p.y - at.y));
+        blast();
+        std::vector<bool> thrown;
+        for (const Piece& p : debris.pieces()) thrown.push_back(!p.resting);
+        blown = debris.moving();
+        run(8);
+        shot(picture);
+        run(400);
+        std::size_t away = 0, k = 0;
+        for (const Piece& p : debris.pieces()) {
+            if (k < thrown.size() && thrown[k]) away += std::hypot(p.x - at.x, p.y - at.y) > before[k] + 4;
+            ++k;
+        }
+        return away;
+    };
+    // A blast (fire type 4) between the machine and the wall.
+    const World::Point blast{static_cast<std::int32_t>(cx), static_cast<std::int32_t>(cy) - 16, machine->z & 0xFF};
+    std::size_t blown = 0;
+    const std::size_t away = blown_away(
+        blast, [&] { splash_damage(game.kernel(), w, game.animations(), blast, 10, 40, 4, 0, 0); },
+        "scenery-5-blast.png", blown);
+    std::printf("scenery debris: blast: %zu pieces blown, %zu of them further from it\n", blown, away);
+    CHECK(blown >= 20 && away * 10 >= blown * 6 && debris.moving() == 0);
+    // An explosion without splash damage, by the wall.
+    const World::Point quiet{static_cast<std::int32_t>(cx) - 30, static_cast<std::int32_t>(cy) - 8, machine->z & 0xFF};
+    std::size_t blown2 = 0;
+    const std::size_t away2 = blown_away(
+        quiet, [&] { w.hooks().quiet_explosion(quiet.x, quiet.y, quiet.z, 1); }, "scenery-6-quiet-blast.png", blown2);
+    std::printf("scenery debris: explosion without splash: %zu pieces blown, %zu of them further from it\n", blown2,
+                away2);
+    CHECK(blown2 >= 3 && away2 * 10 >= blown2 * 6 && debris.moving() == 0);
+    // A bullet that lands by a piece kicks it.
+    const Piece* can = nullptr;
+    for (const Piece& p : debris.pieces())
+        if (p.bit == Bit::Can) can = &p;
+    CHECK(can != nullptr);
+    if (can) {
+        w.hooks().shot_landed(0, static_cast<std::int32_t>(can->x) + 3, static_cast<std::int32_t>(can->y),
+                              static_cast<std::int32_t>(can->z), 2);
+        CHECK(debris.moving() >= 1);
+        run(300);
+        CHECK(debris.moving() == 0);
+    }
+    // Casings on the floor: a blast takes them off it and throws them away.
+    {
+        const Item* me = w.get(1);
+        const World::Point spot{me->x - 40, me->y + 40, me->z & 0xFF};
+        game.config().casings = true;
+        int laid = 0;
+        for (int k = 0; k < 6; ++k)
+            laid += game.damage_marks().lay_casing(w, {spot.x + (k % 3) * 6, spot.y + (k / 3) * 6, spot.z + 2}, k == 5,
+                                                   0x1234u + k);
+        const auto lying = [&] {
+            std::size_t n = 0;
+            for (const DamageMarks::Mark& m : game.damage_marks().marks()) n += is_casing(m.kind);
+            return n;
+        };
+        const std::size_t before = lying();
+        const World::Point boom{spot.x + 6, spot.y - 20, spot.z};
+        splash_damage(game.kernel(), w, game.animations(), boom, 6, 10, 4, 0, 1);
+        std::size_t thrown = 0;
+        for (const Piece& p : debris.pieces()) thrown += (p.bit == Bit::Casing || p.bit == Bit::Shell) && !p.resting;
+        run(400);
+        double far = 0;
+        std::size_t casings = 0;
+        for (const Piece& p : debris.pieces())
+            if (p.bit == Bit::Casing || p.bit == Bit::Shell) {
+                far += std::hypot(p.x - boom.x, p.y - boom.y);
+                ++casings;
+            }
+        far /= std::max<std::size_t>(casings, 1);
+        std::printf("scenery debris: casings: %d laid, %zu taken off the floor, %zu thrown, %.0f from the blast at "
+                    "rest\n",
+                    laid, before - lying(), thrown, far);
+        CHECK(laid == 6 && before - lying() == 6 && thrown == 6 && casings == 6 && far > 30 && far < 200);
+    }
+    CHECK(game.machine().faults().empty());
+
+    // A robot (shape 0x338) that dies bursts into metal.
+    {
+        constexpr ObjId kRobot = 4;
+        Game r(data, test_saves(data));
+        r.config().scenery_debris = true;
+        r.load_save(2);
+        const Item* robot = r.world().get(kRobot);
+        CHECK(robot && robot->shape == 0x338);
+        if (robot) {
+            // Out of the corridor's wall, which would hide the floor round it.
+            r.world().move_item(kRobot, robot->x - 40, robot->y - 220, robot->z);
+            for (int k = 0; k < 6 && r.world().npc_hp(kRobot) > 0; ++k) {
+                // As ProjectileProcess::impact deals it, the wound reported.
+                const WoundWatch wound = watch_wound(r.world(), kRobot);
+                const World::Point from{robot->x, robot->y + 200, robot->z & 0xFF};
+                apply_damage(r.kernel(), r.world(), r.animations(), kRobot, 1, 12, 250, 2, &from);
+                report_wound(r.world(), wound, 2, from);
+                for (int f = 0; f < 5; ++f) r.update(kFrameUs);
+            }
+            for (int f = 0; f < 200; ++f) {
+                r.update(kFrameUs);
+                if (f == 20 || f == 199) {
+                    r.render(screen);
+                    shot(f == 20 ? "scenery-7-robot-dying.png" : "scenery-8-robot-dead.png");
+                }
+            }
+            std::size_t bolts = 0, bits = 0, burnt = 0;
+            for (const Piece& p : r.scenery_debris().pieces()) {
+                burnt += p.burn_until != 0;
+                bolts += p.source == 0x338 && p.bit == Bit::Bolt;
+                bits += p.source == 0x338 && p.bit == Bit::Fragment;
+            }
+            std::printf("scenery debris: robot: hp %d, %zu bolts, %zu pieces of it\n", r.world().npc_hp(kRobot),
+                        bolts, bits);
+            // Shot dead with bullets: nothing burns.
+            CHECK(r.world().npc_hp(kRobot) == 0 && bolts == 3 && bits >= 2 && burnt == 0);
+        }
+    }
+
+    // The option off: nothing.
+    Game off(data, test_saves(data));
+    off.config().scenery_debris = false;
+    off.load_save_file(save);
+    shoot_south(off, kCrate);
+    for (int f = 0; f < 10; ++f) off.update(kFrameUs);
+    CHECK(off.world().get(kCrate) == nullptr || off.world().get(kCrate)->shape != 0x1FD);
+    CHECK(off.scenery_debris().empty());
+}
+
+// Scenery debris and the 3D lighting: the debris give no light. They keep
+// the shape they come from (their proxy item, id 0), and the lamps' pieces
+// on the floor were as many floodlights: a room lit white long after the
+// fight, its floor shining (the player's save LUM2: triple rockets fired
+// west along the corridor, its floodlights 0x0BC broken; 5 lights before,
+// 30 after). The robots' pieces are not lit as actors either.
+// DEBRIS_LIGHT_SHOTS=<folder>: the room before and after.
+void test_debris_give_no_light(const std::filesystem::path& data) {
+    Game game(data, test_saves(data));
+    game.config().lighting = true;
+    game.config().scenery_debris = true;
+    game.config().glass_debris = true;
+    game.config().casings = true;
+    game.load_save_file(test_saves(data) / "lumiere-persiste-lum2-roquettes-triples.sav");
+    World& w = game.world();
+    Surface8 screen(960, 540);
+    std::vector<std::uint32_t> argb;
+    const char* out = std::getenv("DEBRIS_LIGHT_SHOTS");
+    const auto lit = [&](const char* name) {
+        game.render(screen);
+        game.render_lit(screen, argb);
+        if (!out || argb.size() != screen.pixels.size()) return;
+        std::vector<std::uint8_t> rgb(argb.size() * 3);
+        for (std::size_t i = 0; i < argb.size(); ++i) {
+            rgb[i * 3] = static_cast<std::uint8_t>(argb[i] >> 16);
+            rgb[i * 3 + 1] = static_cast<std::uint8_t>(argb[i] >> 8);
+            rgb[i * 3 + 2] = static_cast<std::uint8_t>(argb[i]);
+        }
+        write_png_rgb(std::filesystem::path(out) / name, screen.width, screen.height, rgb.data());
+    };
+    const auto lights = [&] { return game.lighting() ? game.lighting()->lights().size() : 0; };
+    game.update(kFrameUs);
+    lit("debris-light-before.png");
+    const std::size_t before = lights();
+    // Facing west, the fire key held 5 seconds, then 10 seconds on.
+    w.npc_record(1)[npc::kDirection] = 12;
+    // With the pictures, every frame drawn (the smoke starts from them).
+    const auto frame = [&](const char* name) {
+        game.update(kFrameUs);
+        if (!out) return;
+        game.render(screen);
+        game.render_lit(screen, argb);
+        if (name) lit(name);
+        if (name && game.lighting()) {
+            int wisps = 0, fire = 0;
+            for (const PuffState& p : game.lighting()->puffs_shown()) wisps += p.feature == 12, fire += p.feature == 22;
+            std::printf("  %s: %d wisps, %d fire puffs, smoke from %zu places\n", name, wisps, fire,
+                        game.scenery_debris().smoke_since(0).size());
+        }
+    };
+    game.key(0x39, false, true, 0, ' ');
+    for (int f = 0; f < 300; ++f) frame(f == 200 ? "debris-light-firing.png" : nullptr);
+    game.key(0x39, false, false, 0, 0);
+    for (int f = 0; f < 600; ++f)
+        frame(f == 60 ? "debris-light-burning.png" : f == 420 ? "debris-light-smouldering.png" : nullptr);
+    lit("debris-light-after.png");
+    // The luggage and the metal crates its usecode breaks (no DAMAGE.FLX
+    // record) burst too.
+    std::size_t lamp_pieces = 0, luggage = 0, mcrate = 0;
+    for (const SceneryDebris::Piece& p : game.scenery_debris().pieces()) {
+        lamp_pieces += p.source == 0x0BC;
+        luggage += p.source == 0x08F || p.source == 0x59F || p.source == 0x509 || p.source == 0x4ED;
+        mcrate += p.source == 0x432;
+    }
+    std::size_t unowned = 0;
+    if (game.lighting())
+        for (const PointLight& l : game.lighting()->lights()) unowned += l.owner == 0;
+    std::printf("debris give no light: %d shots, %zu lamp pieces, %zu pieces in all, lights %zu before, %zu after "
+                "(%zu without an item)\n",
+                game.shots_fired(), lamp_pieces, game.scenery_debris().pieces().size(), before, lights(), unowned);
+    CHECK(lamp_pieces >= 3);
+    CHECK(luggage >= 10 && mcrate >= 10);
+    CHECK(lights() <= before + 3);
+    // A few seconds after the last fire went out, nothing smokes any more.
+    for (int f = 0; f < 600; ++f) game.update(kFrameUs);
+    std::size_t smoking = 0;
+    for (const SceneryDebris::Piece& p : game.scenery_debris().pieces())
+        smoking += p.smoke_until > game.kernel().ticks();
+    std::printf("debris give no light: %zu luggage pieces, %zu metal crate pieces, %zu smoking 10 s later\n", luggage,
+                mcrate, smoking);
+    CHECK(smoking == 0);
+}
+
+// Debris that fall into a liquid (the acid) sink and are gone, as the
+// walkways' slabs; the casings it swallows leave no mark (the player's save
+// on map 28's acid lake).
+void test_debris_sink_in_acid(const std::filesystem::path& data) {
+    Game game(data, test_saves(data));
+    game.config().scenery_debris = true;
+    game.config().glass_debris = true;
+    game.config().casings = true;
+    game.load_save_file(test_saves(data) / "liquide-carte28-egg10-lac-acide.sav");
+    World& w = game.world();
+    game.update(kFrameUs);
+    const Item* player = w.get(1);
+    CHECK(player != nullptr);
+    if (!player) return;
+    // The pool nearest to the player.
+    const Item* pool = nullptr;
+    double best = 1e9;
+    w.for_each([&](const Item& i) {
+        if (i.parent || i.off_map || (i.shape != 0x150 && i.shape != 0x59E)) return;
+        const double d = std::hypot(double(i.x - player->x), double(i.y - player->y));
+        if (d < best) best = d, pool = &i;
+    });
+    CHECK(pool != nullptr);
+    if (!pool) return;
+    const debris::Footprint f = debris::footprint(w, *pool);
+    const double cx = pool->x - f.w / 2.0, cy = pool->y - f.d / 2.0;
+    std::int32_t top = 0;
+    const Item* floor = debris::floor_under(w, cx, cy, (pool->z & 0xFF) + f.h + 40, 200, top);
+    std::printf("debris in acid: pool %03X at %d %d %d (%.0f from the player), floor under it %03X, top %d\n",
+                pool->shape, pool->x, pool->y, pool->z, best, floor ? floor->shape : 0, top);
+    CHECK(floor && is_liquid(floor->shape));
+    // A piece thrown over it lands, sinks, and is gone.
+    debris::Body b;
+    b.x = cx;
+    b.y = cy;
+    b.z = top + 30;
+    debris::launch(b, 1.0, 0.5, 1.0);
+    const std::function<double()> half = [] { return 0.5; };
+    int ticks = 0, sinking = -1;
+    while (!b.sunk && ticks < 1000) {
+        debris::step(w, b, debris::Material{}, half);
+        if (b.sinking && sinking < 0) sinking = ticks;
+        ++ticks;
+    }
+    std::printf("debris in acid: sinking after %d ticks, gone after %d\n", sinking, ticks);
+    CHECK(sinking > 0 && b.sunk && ticks - sinking >= 60 && ticks - sinking <= 240 && !b.resting);
+    // A casing that falls in leaves no mark.
+    CHECK(!game.damage_marks().lay_casing(w, {static_cast<std::int32_t>(cx), static_cast<std::int32_t>(cy), top}, false,
+                                           1));
+}
+
 int run_tests(int argc, char** argv) {
     set_languages_dir(CRUSADER_LANGUAGES_DIR);  // the French texts (languages/fr/port.txt)
     const std::filesystem::path data = argc > 1 ? argv[1] : "data";
@@ -8737,8 +9631,32 @@ int run_tests(int argc, char** argv) {
         test_rolling_barrel_trail(data);
         return failures ? 1 : 0;
     }
+    if (argc > 2 && std::string(argv[2]) == "--christmas-rockets") {
+        test_christmas_rockets(data);
+        return failures ? 1 : 0;
+    }
+    if (argc > 2 && std::string(argv[2]) == "--christmas-canes") {
+        test_christmas_candy_canes(data);
+        return failures ? 1 : 0;
+    }
+    if (argc > 2 && std::string(argv[2]) == "--christmas-trees") {
+        test_christmas_trees(data);
+        return failures ? 1 : 0;
+    }
     if (argc > 2 && std::string(argv[2]) == "--glass-debris") {
         test_glass_debris(data);
+        return failures ? 1 : 0;
+    }
+    if (argc > 2 && std::string(argv[2]) == "--debris-acid") {
+        test_debris_sink_in_acid(data);
+        return failures ? 1 : 0;
+    }
+    if (argc > 2 && std::string(argv[2]) == "--debris-light") {
+        test_debris_give_no_light(data);
+        return failures ? 1 : 0;
+    }
+    if (argc > 2 && std::string(argv[2]) == "--scenery-debris") {
+        test_scenery_debris(data);
         return failures ? 1 : 0;
     }
     if (argc > 2 && std::string(argv[2]) == "--barrel-cook-off") {
@@ -8784,6 +9702,10 @@ int run_tests(int argc, char** argv) {
     }
     if (argc > 2 && std::string(argv[2]) == "--camera-smoke") {
         test_camera_smoke(data);
+        return failures ? 1 : 0;
+    }
+    if (argc > 2 && std::string(argv[2]) == "--hot-barrel") {
+        test_hot_barrel_smoke(data);
         return failures ? 1 : 0;
     }
     if (argc > 2 && std::string(argv[2]) == "--held-use-key-movie") {
@@ -9006,6 +9928,12 @@ int run_tests(int argc, char** argv) {
     test_rolling_barrel_trail(data);
     test_stacked_barrel_leak(data);
     test_glass_debris(data);
+    test_scenery_debris(data);
+    test_debris_give_no_light(data);
+    test_debris_sink_in_acid(data);
+    test_christmas_rockets(data);
+    test_christmas_candy_canes(data);
+    test_christmas_trees(data);
     test_mines(data);
     test_shot_mine(data);
     test_station_pads(data);
@@ -9046,6 +9974,7 @@ int run_tests(int argc, char** argv) {
     test_movie_ignores_held_use_key(data);
     test_transformers_broken_together(data);
     test_camera_smoke(data);
+    test_hot_barrel_smoke(data);
     test_original_view(data);
     test_mission2_final_scene(data);
     test_mission2_npc_teleport(data);

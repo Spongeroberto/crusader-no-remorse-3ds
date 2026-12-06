@@ -51,9 +51,10 @@ Entry entry_of(std::string_view line) {
 // recommended settings (set_fresh_install_defaults).
 constexpr std::string_view kEnhancementKeys[] = {
     "followplayer", "directionalmove", "viewzoom", "smoothscaling", "lighting", "volumetricsmoke", "flashlight",
-    "ceilinglights", "ambientlight", "nativeresolution", "autosave", "directionalaim", "drawonaim", "preciseaim",
-    "togglerun", "impactmarks", "bloodmarks", "goremode", "casings", "barrelleaks", "glassdebris", "lasersight", "lasercolor", "remainsloot",
-    "language", "fixoriginalbugs", "vibration", "vibrationintensity", "frontroll", "crouchedsteps", "lightingquality"
+    "ceilinglights", "ambientlight", "nativeresolution", "widescreen169", "autosave", "directionalaim",
+    "drawonaim", "preciseaim", "togglerun", "impactmarks", "bloodmarks", "goremode", "casings",
+    "barrelleaks", "glassdebris", "scenerydebris", "lasersight", "lasercolor", "remainsloot", "language",
+    "fixoriginalbugs", "vibration", "vibrationintensity", "frontroll", "crouchedsteps", "lightingquality", "christmas"
 };
 
 // "lightingquality": low, medium, high (GameConfig::lighting_quality).
@@ -141,6 +142,7 @@ GameConfig GameConfig::parse(std::string_view text) {
         else if (key == "ceilinglights") c.ceiling_lights = value != "false";
         else if (key == "ambientlight") c.ambient_light = std::clamp(number(value), 0, 100);
         else if (key == "nativeresolution") c.native_resolution = value != "false";
+        else if (key == "widescreen169") c.widescreen_16_9 = value == "true";
         else if (key == "autosave") c.autosave = value != "false";
         else if (key == "directionalaim") c.directional_aim = value == "true";
         else if (key == "drawonaim") c.draw_on_aim = value != "false";
@@ -152,10 +154,12 @@ GameConfig GameConfig::parse(std::string_view text) {
         else if (key == "casings") c.casings = value == "true";
         else if (key == "barrelleaks") c.barrel_leaks = value == "true";
         else if (key == "glassdebris") c.glass_debris = value == "true";
+        else if (key == "scenerydebris") c.scenery_debris = value == "true";
         else if (key == "lasersight") c.laser_sight = value == "true";
-        else if (key == "lasercolor") c.laser_colour = value == "green" ? 1 : 0;
+        else if (key == "lasercolor") c.laser_colour = value == "green" ? 1 : value == "blue" ? 2 : 0;
         else if (key == "remainsloot") c.remains_loot = value == "true";
         else if (key == "language") c.language = value;
+        else if (key == "christmas") c.christmas = value != "false";
         else if (key == "checkupdates") c.check_updates = value == "false" ? 0 : value == "true" ? 1 : -1;
         else if (key == "newsread") c.news_read = std::max<long long>(std::atoll(std::string(value).c_str()), 0);
         else if (key == "newsseen") {
@@ -226,11 +230,17 @@ void GameConfig::set_fresh_install_defaults() {
     casings = true;
     barrel_leaks = true;
     glass_debris = true;
+    scenery_debris = true;
     lighting = true;
     remains_loot = true;
     fix_original_bugs = true;
     flashlight = false;
     view_zoom_pct = 200;
+#ifdef __ANDROID__
+    native_resolution = false;
+    widescreen_16_9 = true;
+    lighting_quality = 0;  // Low: half-res shadows and simple liquid glow on mobile GPUs
+#endif
 }
 
 // @orig 1020:0C7F
@@ -258,6 +268,8 @@ std::string GameConfig::text() const {
     out.set("smoothscaling", smooth_scaling ? "true" : "false");
     if (!native_resolution) out.set("nativeresolution", "false");
     else out.erase("nativeresolution");
+    if (widescreen_16_9) out.set("widescreen169", "true");
+    else out.erase("widescreen169");
     if (!autosave) out.set("autosave", "false");
     else out.erase("autosave");
     out.set("directionalaim", directional_aim ? "true" : "false");
@@ -273,9 +285,13 @@ std::string GameConfig::text() const {
     out.set("casings", casings ? "true" : "false");
     out.set("barrelleaks", barrel_leaks ? "true" : "false");
     out.set("glassdebris", glass_debris ? "true" : "false");
+    out.set("scenerydebris", scenery_debris ? "true" : "false");
     if (laser_sight) out.set("lasersight", "true");
     else out.erase("lasersight");
+    // "lasercolor" (port addition): red by default, written only when another
+    // colour is picked.
     if (laser_colour == 1) out.set("lasercolor", "green");
+    else if (laser_colour == 2) out.set("lasercolor", "blue");
     else out.erase("lasercolor");
     out.set("lighting", lighting ? "true" : "false");
     if (lighting_quality != 1) out.set("lightingquality", std::string(kLightingQualities[std::clamp(lighting_quality, 0, 2)]));
@@ -292,6 +308,8 @@ std::string GameConfig::text() const {
     else out.erase("language");
     if (check_updates >= 0) out.set("checkupdates", check_updates ? "true" : "false");
     else out.erase("checkupdates");
+    if (!christmas) out.set("christmas", "false");
+    else out.erase("christmas");
     if (news_read > 0) out.set("newsread", std::to_string(news_read));
     else out.erase("newsread");
     if (!news_seen.empty()) {

@@ -1,5 +1,6 @@
 #include "engine/world/lighting.hpp"
 
+#include "engine/world/christmas_rockets.hpp"
 #include "engine/world/projectile.hpp"
 #include "engine/world/sprite_process.hpp"
 
@@ -105,6 +106,8 @@ bool is_rocket(const Item& item) {
     return item.shape == kProjectileShape && item.frame >= 0x11 && item.frame <= 0x20;
 }
 
+}  // namespace
+
 // Liquid surfaces (SHAPES.FLX; no TYPEFLAG bit marks them): the pools 0x150
 // and 0x59E (16 x 16), their strips 0x227, 0x228, 0x5A2, thin edges 0x55A,
 // 0x56D, 0x56E, ripples and bubbles 0x1D6, 0x539, 0x54C, 0x580, and the
@@ -119,6 +122,8 @@ bool is_liquid(std::uint16_t shape) {
         return false;
     }
 }
+
+namespace {
 // The pools and their strips give off steam.
 bool steams(std::uint16_t shape) {
     return shape == 0x150 || shape == 0x59E || shape == 0x227 || shape == 0x228 || shape == 0x5A2 || shape == 0x15D;
@@ -394,6 +399,43 @@ struct FlashKind {
     float radius;
     std::uint32_t life;  // ticks (60 a second)
 };
+
+// The fire types of the firearms, whose barrel heats up and smokes after a
+// burst (DTABLE weapons): BA-40 and BA-41 (0xB), SG-A1 (2), RP-22 and RP-32
+// (1), AR-7 (0xA), AC-88 (0xD). Not the grenade launcher (3, one shot at a
+// time) nor the energy weapons.
+// @orig none: port lighting (smoke)
+bool is_firearm(int fire_type) {
+    switch (fire_type) {
+    case 1: case 2: case 0xA: case 0xB: case 0xD: return true;
+    default: return false;
+    }
+}
+
+// A barrel's heat: a shot adds one (a shotgun's 1.5), it cools by
+// kBarrelCooling a second, up to kBarrelMaxHeat. Hot from
+// WorldLighting::kBarrelSmokeFrom (some 11 shots of a machine gun's burst
+// or of the shotgun, one a second with its pump, 14 of a pistol), it smokes
+// once the shooter has stopped firing (kBarrelIdleTicks, then fading in),
+// fully from kBarrelSmokeFull, on some 7 seconds as it cools.
+constexpr float kBarrelCooling = 0.6f;
+constexpr float kBarrelSmokeFull = 13;
+constexpr float kBarrelMaxHeat = 15;
+constexpr std::uint32_t kBarrelIdleTicks = 75;
+constexpr std::uint32_t kBarrelFadeInTicks = 45;
+
+// A puff of the thread every so many game ticks.
+constexpr std::uint32_t kBarrelPuffTicks = 5;
+
+// @orig none: port lighting (smoke)
+float barrel_heating(int fire_type) { return fire_type == 2 ? 1.5f : 1.0f; }
+
+// @orig none: port lighting (smoke)
+float cooled(float heat, std::uint32_t from, std::uint32_t to) {
+    const float seconds = to >= from ? float(to - from) / 60.0f : 0.0f;
+    return std::max(0.0f, heat - seconds * kBarrelCooling);
+}
+
 // @orig none: port lighting (muzzle flash)
 std::optional<FlashKind> muzzle_flash(int fire_type) {
     const Vec3 gunfire{1.0f, 0.72f, 0.38f};
@@ -505,6 +547,7 @@ LightingQualityParams lighting_quality_params(LightingQuality quality) {
         q.smoke_steps = 4;
         q.smoke_octaves = 2;
         q.half_res_shadows = true;
+        q.simple_liquid_glow = true;
         break;
     case LightingQuality::kMedium: break;
     case LightingQuality::kHigh:
@@ -532,9 +575,15 @@ float smoke_noise(const Vec3& p, float seed, float t, float feature, int octaves
 }
 
 // @orig none: port lighting (liquids)
-float liquid_glow(const Vec3& p, float t) {
-    const float x = p.x / 170.0f + t * 0.06f, y = p.y / 170.0f - t * 0.04f, z = t * 0.12f;
-    const float n = 0.65f * value_noise(x, y, z) + 0.35f * value_noise(x * 2.1f + 5.2f, y * 2.1f + 1.3f, z * 1.7f);
+float liquid_glow(const Vec3& p, float t, bool simple) {
+    float n;
+    if (simple) {
+        n = 0.5f + 0.25f * std::sin(p.x * 0.035f + t * 0.9f) * std::cos(p.y * 0.035f - t * 0.7f) +
+            0.25f * std::sin((p.x + p.y) * 0.025f + t * 1.3f);
+    } else {
+        const float x = p.x / 170.0f + t * 0.06f, y = p.y / 170.0f - t * 0.04f, z = t * 0.12f;
+        n = 0.65f * value_noise(x, y, z) + 0.35f * value_noise(x * 2.1f + 5.2f, y * 2.1f + 1.3f, z * 1.7f);
+    }
     return (0.35f + 0.9f * smoothstep(0.3f, 0.75f, n)) * (0.85f + 0.15f * std::sin(t * 1.1f));
 }
 
@@ -804,6 +853,7 @@ void WorldLighting::capture(const World& world, const std::vector<DrawItem>& lis
     width_ = screen.width;
     height_ = screen.height;
     ticks_ = ticks;
+    christmas_rockets_ = opt.christmas_rockets;
     std::erase_if(flashes_, [&](const MuzzleFlash& f) { return ticks - f.born >= f.life; });
     const std::size_t n = static_cast<std::size_t>(width_) * height_;
     world_ = screen.pixels;
@@ -817,10 +867,13 @@ void WorldLighting::capture(const World& world, const std::vector<DrawItem>& lis
     for (std::size_t i = 0; i < list_.size(); ++i) {
         decode(*list_[i].frame);
         const Item& item = *list_[i].item;
-        const Fixture* fx = opt.fixture_lights && !item.sprite_only ? fixture(item.shape, item.frame) : nullptr;
+        // The glass and scenery debris (no item: id 0) keep the shape they
+        // come from: neither a lamp's glow nor an actor's light.
+        const bool debris = item.id == 0;
+        const Fixture* fx = opt.fixture_lights && !item.sprite_only && !debris ? fixture(item.shape, item.frame) : nullptr;
         glows_[i] = fx && fx->glows;
         const ShapeInfo* info = world.shape_info(item.shape);
-        actor_[i] = is_actor(item, info);
+        actor_[i] = !debris && is_actor(item, info);
         lying_[i] = !actor_[i] && lies_flat(info, list_[i]);
         liquid_[i] = opt.liquids && !actor_[i] && !list_[i].item->sprite_only && is_liquid(list_[i].item->shape);
     }
@@ -867,7 +920,7 @@ void WorldLighting::capture(const World& world, const std::vector<DrawItem>& lis
             }
         }
     });
-    if (opt.smoke) spawn_smoke();
+    if (opt.smoke) spawn_smoke(world);
     else puffs_.clear();
     times_.capture = ms_since(t0);
 }
@@ -894,7 +947,7 @@ void WorldLighting::geometry(const LightingOptions& opt) {
 
 // New flashes, explosions and shots (sprites) leave smoke.
 // @orig none: port lighting (smoke)
-void WorldLighting::spawn_smoke() {
+void WorldLighting::spawn_smoke(const World& world) {
     std::unordered_map<ObjId, std::uint16_t> seen;
     for (const DrawItem& d : list_) {
         if (!d.item->sprite_only) continue;
@@ -906,26 +959,13 @@ void WorldLighting::spawn_smoke() {
         // Shots and impacts are points: the item's location.
         const Vec3 centre{float(d.x), float(d.y), d.z * kLightZScale};
         if (shape == kProjectileShape) {
-            // A shot: first seen just out of the muzzle; seen again, its way
-            // gives the direction the muzzle wisp is blown in.
-            if (fresh) {
-                shot_start_[id] = centre;
-                continue;
-            }
-            if (const auto start = shot_start_.find(id); start != shot_start_.end()) {
-                // Once it has moved (it moves every other tick or so): blown
-                // from where it was first drawn, at the muzzle, along its way.
-                const Vec3 way = centre - start->second;
-                if (dot(way, way) > 1.0f) {
-                    add_puff(start->second, SmokePuff::kMuzzle, 1, way);
-                    shot_start_.erase(start);
-                }
-            }
-            // A trail behind rockets, and behind other bright shots.
+            // A trail behind rockets (not the Christmas baubles), and behind
+            // other bright shots.
             if (is_rocket(*d.item)) {
-                if (ticks_ % 3 == 0) add_puff(centre, SmokePuff::kTrail);
+                if (ticks_ % 3 == 0 && !christmas_rockets_) add_puff(centre, SmokePuff::kTrail);
                 continue;
             }
+            if (christmas_rockets_ && is_energy_shot_sprite(*d.item)) continue;  // a candy cane
             if (ticks_ % 4 != 0) continue;
             const Decoded& f = decoded(d.frame);
             int bright = 0;
@@ -968,7 +1008,30 @@ void WorldLighting::spawn_smoke() {
         }
     }
     sprites_seen_ = std::move(seen);
-    std::erase_if(shot_start_, [&](const auto& s) { return !sprites_seen_.count(s.first); });
+    // The hot barrels, once the shooter has stopped firing: a thread as thin
+    // as a cigarette's rising from the muzzle, where it is drawn now.
+    for (auto it = barrels_.begin(); it != barrels_.end();) {
+        HotBarrel& b = it->second;
+        const ObjId shooter = it->first;
+        const float heat = cooled(b.heat, b.at, ticks_);
+        const Item* item = world.get(shooter);
+        if (heat <= 0 || !item || world.is_dead(shooter)) {
+            it = barrels_.erase(it);
+            continue;
+        }
+        ++it;
+        const float idle = float(ticks_ - b.at);
+        const float strength = smoothstep(kBarrelSmokeFrom, kBarrelSmokeFull, heat) *
+                               smoothstep(float(kBarrelIdleTicks), float(kBarrelIdleTicks + kBarrelFadeInTicks), idle);
+        if (strength <= 0 || ticks_ - b.puffed < kBarrelPuffTicks) continue;
+        const auto drawn = std::find_if(gun_tips_.begin(), gun_tips_.end(),
+                                        [&](const auto& t) { return t.first == shooter; });
+        if (drawn == gun_tips_.end()) continue;
+        b.puffed = ticks_;
+        const World::Point& tip = drawn->second;
+        add_puff(Vec3{float(world_from_usecode(tip.x)), float(world_from_usecode(tip.y)), tip.z * kLightZScale},
+                 SmokePuff::kBarrel, strength);
+    }
     // Gone when their life is over.
     std::erase_if(puffs_, [&](const SmokePuff& p) { return (ticks_ - p.born) / 60.0f >= p.life; });
 }
@@ -987,11 +1050,10 @@ bool WorldLighting::on_surface(const Vec3& p) const {
 }
 
 // @orig none: port lighting (smoke)
-void WorldLighting::add_puff(const Vec3& at, SmokePuff::Kind kind, float scale, Vec3 dir) {
+void WorldLighting::add_puff(const Vec3& at, SmokePuff::Kind kind, float scale) {
     const std::uint32_t serial = ++puff_serial_;
     auto rnd = [&](std::uint32_t k) { return puff_random(serial, k); };
-    const int count = kind == SmokePuff::kExplosion ? 6 : kind == SmokePuff::kMuzzle ? 2 : 1;
-    const Vec3 ahead = dot(dir, dir) > 1e-6f ? normalize(dir) : Vec3{};
+    const int count = kind == SmokePuff::kExplosion ? 6 : 1;
     for (int i = 0; i < count; ++i) {
         SmokePuff p;
         p.kind = kind;
@@ -1011,18 +1073,22 @@ void WorldLighting::add_puff(const Vec3& at, SmokePuff::Kind kind, float scale, 
             p.life = 4.5f + rnd(80 + i) * 2;
             p.feature = 45;
             break;
-        case SmokePuff::kMuzzle:
-            // Blown out along the shot, quickly slowed down, hardly rising.
-            p.pos = at + ahead * (i * 6.0f);
-            p.drift = ahead * (140.0f + 80.0f * i) + Vec3{jx * 10, jy * 10, jz * 10};
-            p.drag = 5;
-            p.rise = 8;
-            p.radius0 = 9;
-            p.radius1 = 28 + 8 * i;
-            p.density = 0.06f;
-            p.life = 0.7f + 0.2f * i;
-            p.feature = 12;
+        case SmokePuff::kBarrel: {
+            // A cigarette's: thin, faint and pale, rising slowly and swaying
+            // (each puff carried a little aside, the side turning with
+            // time), widening a little; `scale` is how hot the barrel is
+            // (0..1).
+            const float t = float(ticks_) / 60.0f;
+            p.pos = at + Vec3{jx * 0.5f, jy * 0.5f, 0};
+            p.drift = {std::sin(t * 1.9f) * 5 + jx, std::cos(t * 1.3f) * 5 + jy, 0};
+            p.rise = 26;
+            p.radius0 = 2;
+            p.radius1 = 9;
+            p.density = 0.035f * scale;
+            p.life = 2.8f;
+            p.feature = 4;
             break;
+        }
         case SmokePuff::kImpact:
             p.pos = at;
             p.drift = Vec3{jx * 20, jy * 20, 0} * scale;
@@ -1054,6 +1120,17 @@ void WorldLighting::add_puff(const Vec3& at, SmokePuff::Kind kind, float scale, 
             p.density = 0.022f;
             p.life = 2.4f + rnd(80) * 1.2f;
             p.feature = 22;
+            break;
+        case SmokePuff::kSmoulder:
+            // A thin grey wisp off a burnt piece, rising slowly, swaying.
+            p.pos = at + Vec3{jx * 4, jy * 4, 0};
+            p.drift = {jx * 8, jy * 8, 0};
+            p.rise = 36 + rnd(50) * 14;
+            p.radius0 = 8 * scale;
+            p.radius1 = (44 + rnd(60) * 24) * scale;
+            p.density = 0.03f;
+            p.life = 3.0f + rnd(80) * 1.2f;
+            p.feature = 12;
             break;
         }
         if (puffs_.size() >= kMaxPuffs) puffs_.erase(puffs_.begin());
@@ -1254,7 +1331,8 @@ void WorldLighting::smoulder(std::vector<PuffState>& out) const {
     for (const DrawItem& d : list_) {
         if (count >= kMaxSmoulder) break;
         const Item& item = *d.item;
-        const Smoulder* kind = item.sprite_only ? nullptr : smoulders(item.shape, item.frame);
+        // Nor do the debris smoulder (no item: id 0).
+        const Smoulder* kind = item.sprite_only || item.id == 0 ? nullptr : smoulders(item.shape, item.frame);
         if (!kind) continue;
         const Plume plume = kind->plume;
         // From the top of the thing, in the middle of its box. A fan's motor:
@@ -1371,14 +1449,15 @@ void WorldLighting::puff_states(std::vector<PuffState>& out) const {
         const float travelled = p.drag > 0 ? (1 - std::exp(-p.drag * age)) / p.drag : age;
         s.centre = p.pos + p.drift * travelled + Vec3{0, 0, p.rise * age};
         s.radius = p.radius0 + (p.radius1 - p.radius0) * (1 - (1 - u) * (1 - u));
-        // Fades in (at once for a muzzle wisp), thins out to nothing.
-        const float fade_in = p.kind == SmokePuff::kMuzzle ? 0.02f : 0.1f;
-        s.density = p.density * std::min(1.0f, age / fade_in) * std::pow(1 - u, 1.5f);
+        // Fades in, thins out to nothing.
+        s.density = p.density * std::min(1.0f, age / 0.1f) * std::pow(1 - u, 1.5f);
         s.heat = p.kind == SmokePuff::kExplosion ? std::max(0.0f, 1 - age / 0.9f)
                  : p.kind == SmokePuff::kFire    ? std::max(0.0f, 0.7f - age / 0.4f)
                                                  : 0.0f;
         s.grey = p.kind == SmokePuff::kExplosion || p.kind == SmokePuff::kFire ? 0.3f
                  : p.kind == SmokePuff::kImpact  ? 0.55f
+                 : p.kind == SmokePuff::kBarrel  ? 0.85f
+                 : p.kind == SmokePuff::kSmoulder ? 0.42f
                                                  : 0.75f;
         s.seed = p.seed;
         s.time = age;
@@ -1439,6 +1518,11 @@ Vec3 out_of_box(const World& world, ObjId item, Vec3 pos, const Vec3& ahead) {
 // @orig none: port lighting
 void WorldLighting::shot_fired(ObjId shooter, std::int32_t x, std::int32_t y, std::int32_t z, int dir, int fire_type,
                                std::uint32_t ticks) {
+    if (is_firearm(fire_type)) {
+        HotBarrel& b = barrels_[shooter];
+        b.heat = std::min(kBarrelMaxHeat, cooled(b.heat, b.at, ticks) + barrel_heating(fire_type));
+        b.at = ticks;
+    }
     const auto kind = muzzle_flash(fire_type);
     if (!kind) return;
     // A little ahead of the muzzle (direction 0 towards -y, 4 towards +x),
@@ -1452,6 +1536,12 @@ void WorldLighting::shot_fired(ObjId shooter, std::int32_t x, std::int32_t y, st
     flashes_.push_back({at, ahead, kind->colour * (kind->strength * flicker), kind->radius, ticks, kind->life, shooter});
 }
 
+// @orig none: port lighting (smoke)
+float WorldLighting::barrel_heat(ObjId shooter, std::uint32_t ticks) const {
+    const auto it = barrels_.find(shooter);
+    return it == barrels_.end() ? 0.0f : cooled(it->second.heat, it->second.at, ticks);
+}
+
 // @orig none: port lighting
 void WorldLighting::gather_lights(const World& world, const LightingOptions& opt, std::vector<PointLight>& lights) {
     // The items drawn, and those just off screen.
@@ -1461,10 +1551,15 @@ void WorldLighting::gather_lights(const World& world, const LightingOptions& opt
     for (const DrawItem& d : around_) items.push_back(&d);
     for (const DrawItem* item : items) {
         const DrawItem& d = *item;
+        // The glass and scenery debris (DisplayExtras, no item: id 0) give no
+        // light, though they keep the shape they come from: a lamp's pieces
+        // on the floor were as many lamps.
+        if (d.item->id == 0) continue;
         const Decoded& f = decoded(d.frame);
         if (d.item->sprite_only) {
             if (!opt.flash_lights) continue;
             if (is_rocket(*d.item)) {
+                if (opt.christmas_rockets) continue;  // a Christmas bauble: no exhaust
                 // A rocket's exhaust: an orange light that flickers, where it is.
                 const float flicker = 0.8f + 0.2f * std::sin(ticks_ * 1.9f + d.item->id * 0.7f) *
                                                  std::sin(ticks_ * 0.83f + d.item->id);
@@ -1472,6 +1567,7 @@ void WorldLighting::gather_lights(const World& world, const LightingOptions& opt
                                   Vec3{1.0f, 0.55f, 0.2f} * (1.6f * flicker), 520, d.item->id});
                 continue;
             }
+            if (opt.christmas_rockets && is_energy_shot_sprite(*d.item)) continue;  // a candy cane: no glow
             // Flashes, explosions, shots: their bright pixels.
             int count = 0;
             Vec3 sum;
@@ -1850,7 +1946,8 @@ Vec3 WorldLighting::shade_point(int c, const Vec3& p, const Vec3& n, ObjId self,
     }
     Vec3 col = mul(lin_[c], light);
     if (glowing(c)) col = col + lin_[c];
-    if (liquid) col = col + mul(lin_[c], kLiquidTint) * (kLiquidGlow * liquid_glow(p, ticks_ / 60.0f));
+    if (liquid)
+        col = col + mul(lin_[c], kLiquidTint) * (kLiquidGlow * liquid_glow(p, ticks_ / 60.0f, quality_.simple_liquid_glow));
     return col;
 }
 

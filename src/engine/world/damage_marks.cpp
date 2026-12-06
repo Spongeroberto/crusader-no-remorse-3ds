@@ -2,6 +2,7 @@
 
 #include "core/dtable.hpp"
 #include "core/typeflags.hpp"
+#include "engine/world/lighting.hpp"
 #include "engine/world/projectile.hpp"
 
 #include <algorithm>
@@ -554,7 +555,8 @@ bool DamageMarks::lay_casing(const World& world, World::Point at, bool shell, st
     }
     std::int32_t top = 0;
     const Item* floor = floor_under(world, at, top);
-    if (!floor) return false;
+    // Into a liquid (acid): swallowed.
+    if (!floor || is_liquid(floor->shape)) return false;
     // The oldest casing goes past kMaxCasings, the other marks stay.
     const auto casings = std::count_if(marks_.begin(), marks_.end(), [](const Mark& m) { return is_casing(m.kind); });
     if (static_cast<std::size_t>(casings) >= kMaxCasings) {
@@ -563,6 +565,20 @@ bool DamageMarks::lay_casing(const World& world, World::Point at, bool shell, st
     next_seed_ = seed;
     add(*floor, {at.x, at.y, top}, shell ? MarkKind::Shell : MarkKind::Casing, 1, true);
     return true;
+}
+
+// @orig none: port-only debris
+std::vector<DamageMarks::Lifted> DamageMarks::lift_casings(const World::Point& at, double reach) {
+    std::vector<Lifted> out;
+    std::erase_if(marks_, [&](const Mark& m) {
+        if (!is_casing(m.kind) || std::abs(m.at.z - at.z) > 64) return false;
+        if (std::hypot(static_cast<double>(m.at.x - at.x), static_cast<double>(m.at.y - at.y)) >= reach) return false;
+        out.push_back({m.at, m.kind == MarkKind::Shell});
+        return true;
+    });
+    // The index by host points into marks_: made again at the next prepare.
+    if (!out.empty()) by_host_.clear();
+    return out;
 }
 
 // @orig none: port-only impact marks
@@ -583,6 +599,7 @@ void DamageMarks::add(const Item& host, World::Point surface, MarkKind kind, int
     m.seed = mix(next_seed_);
     next_seed_ = m.seed;
     m.pixels = std::make_shared<const std::vector<MarkPixel>>(mark_pattern(kind, radius, m.flat, m.seed, angle));
+    m.at = surface;
     marks_.push_back(m);
     while (marks_.size() > kMaxMarks) marks_.pop_front();
 }

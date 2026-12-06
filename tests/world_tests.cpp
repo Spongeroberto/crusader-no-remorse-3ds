@@ -12,16 +12,20 @@
 #include "engine/world/attack.hpp"
 #include "engine/world/casings.hpp"
 #include "engine/world/ceiling_lights.hpp"
+#include "engine/world/christmas_rockets.hpp"
+#include "engine/world/christmas_trees.hpp"
 #include "engine/world/collision.hpp"
 #include "engine/world/damage_marks.hpp"
 #include "engine/world/gravity.hpp"
 #include "engine/world/item_anim.hpp"
 #include "engine/world/lighting.hpp"
 #include "engine/world/pathfind.hpp"
+#include "engine/world/projectile.hpp"
 #include "engine/world/render.hpp"
 #include "engine/world/world.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <iterator>
 #include <optional>
@@ -1458,6 +1462,285 @@ void test_random_range() {
 // loaded keeps its free lists: array 9 chains the never-used slots too.
 // Saves from before that fix, whose chains stop at the first never-used slot,
 // get those slots back in id order.
+// The Christmas mode (christmas_trees.hpp): little trees on the desks and
+// furniture, one piece in two by place, on a free spot of the top; not on
+// broken furniture nor away from the screen; the pictures twinkle.
+void test_christmas_trees() {
+    CHECK(ChristmasTrees::is_furniture(0x1DC, 0) && ChristmasTrees::is_furniture(0x1DC, 1));
+    CHECK(!ChristmasTrees::is_furniture(0x1DC, 2) && !ChristmasTrees::is_furniture(0x1DC, 3));  // broken
+    CHECK(ChristmasTrees::is_furniture(0x4F2, 5) && ChristmasTrees::is_furniture(0x1EF, 3));
+    CHECK(!ChristmasTrees::is_furniture(0x1EF, 4) && !ChristmasTrees::is_furniture(0x165, 0));
+    // The pictures: the tree in the palette, the lights changing.
+    Palette pal;
+    for (int i = 0; i < 256; ++i)
+        pal.colors[static_cast<std::size_t>(i)] = Rgb{static_cast<std::uint8_t>(i), static_cast<std::uint8_t>(i * 7),
+                                                     static_cast<std::uint8_t>(i * 13)};
+    ChristmasTrees art;
+    const ShapeFrame& f = art.frame(0, 0, pal);
+    CHECK(f.width == ChristmasTrees::kWidth && f.height == ChristmasTrees::kHeight && f.runs_match_width());
+    CHECK(f.xoff == 7 && f.yoff == ChristmasTrees::kHeight - 1 + ChristmasTrees::kSide / 8);
+    CHECK(&art.frame(ChristmasTrees::kVariants, ChristmasTrees::kTwinkles, pal) == &f);
+    int pixels = 0;
+    for (int y = 0; y < f.height; ++y)
+        for (int x = 0; x < f.width; ++x) {
+            const int c = f.pixel(x, y);
+            pixels += c >= 0;
+            CHECK(c < 0 || (c >= 15 && c <= 254));
+        }
+    CHECK(pixels > 180);
+    for (int v = 0; v < ChristmasTrees::kVariants; ++v) {
+        for (int k = 0; k < ChristmasTrees::kTwinkles; ++k) {
+            const ShapeFrame& g = art.frame(v, k, pal);
+            const auto& lit = art.glowing_pixels(v, k, pal);
+            CHECK(lit.size() >= 12);  // the star, the lights on
+            for (const auto& [x, y] : lit) CHECK(g.pixel(x, y) >= 0);
+            if (k > 0) {
+                const ShapeFrame& before = art.frame(v, k - 1, pal);
+                CHECK(!std::equal(before.rle.begin(), before.rle.end(), g.rle.begin(), g.rle.end()));
+            }
+        }
+    }
+    ChristmasTrees::Tree t;
+    t.phase = 1;
+    CHECK(ChristmasTrees::twinkle(t, 0) == 1 && ChristmasTrees::twinkle(t, ChristmasTrees::kTwinkleTicks) == 2 &&
+          ChristmasTrees::twinkle(t, ChristmasTrees::kTwinkleTicks - 1) == 1);
+
+    // A desk (MDESKNS, 7 x 5 x 5) in view: one place with a tree, one without.
+    std::vector<ShapeInfo> tf(0x200);
+    tf[0x1DC].flags = ShapeInfo::kSolid | ShapeInfo::kLand;
+    tf[0x1DC].footpad_x = 7;
+    tf[0x1DC].footpad_y = 5;
+    tf[0x1DC].footpad_z = 5;
+    tf[0x100].footpad_x = 7;
+    tf[0x100].footpad_y = 5;
+    tf[0x100].footpad_z = 2;
+    Item desk;
+    desk.shape = 0x1DC;
+    desk.z = 16;
+    std::int32_t with = -1, without = -1;
+    for (std::int32_t x = 1000; x < 1400 && (with < 0 || without < 0); x += 8) {
+        desk.x = x;
+        desk.y = 1000;
+        (ChristmasTrees::chosen(desk, -1) ? with : without) = x;
+    }
+    CHECK(with >= 0 && without >= 0);
+    const auto trees_on = [&](std::int32_t x, std::uint16_t frame, bool covered, int view_shift) {
+        World w(tf);
+        Item d = desk;
+        d.x = x;
+        d.frame = frame;
+        const ObjId id = w.add(d).id;
+        if (covered) {
+            Item lid;
+            lid.shape = 0x100;
+            lid.x = x;
+            lid.y = desk.y;
+            lid.z = desk.z + 40;
+            w.add(lid);
+        }
+        // The view centred on the desk.
+        const View view{(x * 2 - desk.y * 2) / 4 - 320 + view_shift, (x * 2 + desk.y * 2) / 8 - desk.z - 240};
+        ChristmasTrees trees;
+        DisplayExtras extras;
+        trees.extras(w, view, 640, 480, 0, extras);
+        CHECK(extras.sprites.size() == trees.trees().size());
+        for (const ChristmasTrees::Tree& tree : trees.trees()) {
+            CHECK(tree.host == id && tree.z == desk.z + 40);
+            CHECK(tree.x <= x * 2 && tree.x - ChristmasTrees::kSide >= x * 2 - 7 * 32);
+            CHECK(tree.y <= desk.y * 2 && tree.y - ChristmasTrees::kSide >= desk.y * 2 - 5 * 32);
+            CHECK(extras.sprites[0].z_top == tree.z + ChristmasTrees::kTall);
+            DrawItem di{};
+            di.item = extras.sprites[0].proxy;
+            CHECK(trees.tree_of(di) == &trees.trees()[0]);
+        }
+        return trees.trees().size();
+    };
+    CHECK(trees_on(with, 0, false, 0) == 1);
+    CHECK(trees_on(with, 1, false, 0) == 1);
+    CHECK(trees_on(without, 0, false, 0) == 0);
+    CHECK(trees_on(with, 2, false, 0) == 0);      // broken
+    CHECK(trees_on(with, 0, true, 0) == 0);       // no room left on the top
+    CHECK(trees_on(with, 0, false, 2000) == 0);   // away from the screen
+}
+
+// The Christmas mode (christmas_rockets.hpp): the rockets in flight are
+// baubles in the game palette, the bells ring with them, a firework bursts
+// where they land, its pops heard and seen at the same moments, and burns out.
+void test_christmas_rockets() {
+    Item rocket;
+    rocket.shape = kProjectileShape;
+    rocket.frame = 0x11;
+    CHECK(is_rocket_sprite(rocket));
+    rocket.frame = 0x20;
+    CHECK(is_rocket_sprite(rocket));
+    rocket.frame = 0x21;
+    CHECK(!is_rocket_sprite(rocket));
+    rocket.frame = 0;
+    CHECK(!is_rocket_sprite(rocket));
+    CHECK(is_rocket_fire_type(3) && is_rocket_fire_type(9) && is_rocket_fire_type(10));
+    CHECK(!is_rocket_fire_type(2) && !is_rocket_fire_type(4) && !is_rocket_fire_type(0xE));
+
+    // The pops: after the bang, before the end of the crackle, in order.
+    const std::vector<double>& pops = crackle_pops();
+    CHECK(pops.size() >= 40 && pops.size() <= 200);
+    CHECK(std::is_sorted(pops.begin(), pops.end()));
+    CHECK(pops.front() >= 0.3 && pops.back() < 2.0);
+    const std::vector<std::int8_t>& crackle = crackle_sound();
+    CHECK(crackle.size() == static_cast<std::size_t>(2.3 * kCrackleRate));
+    // Loud on a pop, nearly silent before the first.
+    const auto loudest = [&](double from, double to) {
+        int most = 0;
+        for (auto i = static_cast<std::size_t>(from * kCrackleRate); i < static_cast<std::size_t>(to * kCrackleRate); ++i)
+            most = std::max(most, std::abs(int{crackle[i]}));
+        return most;
+    };
+    CHECK(loudest(pops[0], pops[0] + 0.003) > 30);
+    CHECK(loudest(0.0, 0.2) < 12);
+
+    // A grey ramp for a palette: the baubles take its nearest colours, never
+    // the cycled entries 1..14 nor 255.
+    Palette pal;
+    for (int i = 0; i < 256; ++i) {
+        pal.colors[static_cast<std::size_t>(i)] = Rgb{static_cast<std::uint8_t>(i), static_cast<std::uint8_t>(i / 2),
+                                                     static_cast<std::uint8_t>(255 - i)};
+    }
+    ChristmasRockets xmas;
+    const ShapeFrame& red = xmas.bauble(4, pal);
+    CHECK(red.width == 11 && red.height == 14);
+    CHECK(red.runs_match_width());
+    int drawn = 0;
+    for (int y = 0; y < red.height; ++y)
+        for (int x = 0; x < red.width; ++x)
+            if (const int c = red.pixel(x, y); c >= 0) {
+                ++drawn;
+                CHECK(c >= 15 && c <= 254);
+            }
+    CHECK(drawn > 80);
+    CHECK(&xmas.bauble(8, pal) == &red && &xmas.bauble(5, pal) != &red);
+    // A display list: the rocket is dressed as a bauble, the rest is left alone.
+    Item other;
+    other.shape = 0x100;
+    rocket.id = 9;
+    rocket.frame = 0x13;
+    ShapeFrame plain;
+    std::vector<DrawItem> list(2);
+    list[0].item = &other;
+    list[0].frame = &plain;
+    list[1].item = &rocket;
+    list[1].frame = &plain;
+    list[1].sx = 100;
+    list[1].sy = 50;
+    list[1].mirrored = true;
+    xmas.dress(list, pal);
+    CHECK(list[0].frame == &plain);
+    CHECK(list[1].frame == &xmas.bauble(9, pal) && !list[1].mirrored);
+    CHECK(list[1].left == 95 && list[1].top == 42 && list[1].right == 106 && list[1].bottom == 56);
+
+    // The energy shots (fire types 5, 6, 0xE, 0xF) are candy canes; not the
+    // rockets, the bullets' frame 0 nor other shapes.
+    Item shot;
+    shot.shape = kProjectileShape;
+    for (const int frame : {0x01, 0x10, 0x46, 0x47, 0x4B, 0x4C}) {
+        shot.frame = static_cast<std::uint16_t>(frame);
+        CHECK(is_energy_shot_sprite(shot));
+    }
+    for (const int frame : {0x00, 0x11, 0x20, 0x45, 0x4D}) {
+        shot.frame = static_cast<std::uint16_t>(frame);
+        CHECK(!is_energy_shot_sprite(shot));
+    }
+    shot.frame = 0x46;
+    other.frame = 0x46;
+    CHECK(!is_energy_shot_sprite(other));
+    // Red and white (a palette of a red ramp, 15..134, and a grey one), every
+    // angle different.
+    Palette cane_pal;
+    for (int i = 0; i < 256; ++i) {
+        const auto v = static_cast<std::uint8_t>(i < 135 ? (i - 15) * 2 + 10 : (i - 135) * 2 + 15);
+        cane_pal.colors[static_cast<std::size_t>(i)] = i < 135 ? Rgb{v, 0, 0} : Rgb{v, v, v};
+    }
+    ChristmasRockets canes;
+    const ShapeFrame& cane = canes.candy_cane(0, cane_pal);
+    CHECK(cane.width == ChristmasRockets::kCaneSize && cane.height == ChristmasRockets::kCaneSize);
+    CHECK(cane.xoff == ChristmasRockets::kCaneSize / 2 && cane.yoff == ChristmasRockets::kCaneSize / 2);
+    CHECK(&canes.candy_cane(ChristmasRockets::kCaneTurns, cane_pal) == &cane &&
+          &canes.candy_cane(-1, cane_pal) == &canes.candy_cane(15, cane_pal));
+    for (int turn = 0; turn < ChristmasRockets::kCaneTurns; ++turn) {
+        const ShapeFrame& f = canes.candy_cane(turn, cane_pal);
+        CHECK(f.runs_match_width());
+        int pixels = 0, reds = 0, whites = 0, top = f.height, bottom = -1, left = f.width, right = -1;
+        for (int y = 0; y < f.height; ++y)
+            for (int x = 0; x < f.width; ++x)
+                if (const int c = f.pixel(x, y); c >= 0) {
+                    ++pixels;
+                    CHECK(c >= 15 && c <= 254);
+                    reds += c < 135;
+                    whites += c >= 135;
+                    top = std::min(top, y);
+                    bottom = std::max(bottom, y);
+                    left = std::min(left, x);
+                    right = std::max(right, x);
+                }
+        CHECK(pixels > 50 && pixels < 120);
+        CHECK(reds > 10 && whites > 10);
+        CHECK(std::max(bottom - top, right - left) >= 13);  // the cane at any angle
+    }
+    for (int turn = 1; turn < ChristmasRockets::kCaneTurns; ++turn) {
+        const ShapeFrame& f = canes.candy_cane(turn, cane_pal);
+        CHECK(!std::equal(cane.rle.begin(), cane.rle.end(), f.rle.begin(), f.rle.end()));
+    }
+    // It turns with the ticks, a 16th every 3, each from its own angle.
+    CHECK(ChristmasRockets::cane_turn(7, 0) == ChristmasRockets::cane_turn(7, 2));
+    CHECK(ChristmasRockets::cane_turn(7, 3) == (ChristmasRockets::cane_turn(7, 0) + 1) % 16);
+    CHECK(ChristmasRockets::cane_turn(7, 0) != ChristmasRockets::cane_turn(8, 0));
+    shot.id = 7;
+    list.push_back({});
+    list[2].item = &shot;
+    list[2].frame = &plain;
+    list[2].sx = 200;
+    list[2].sy = 80;
+    list[2].mirrored = true;
+    list[1].frame = &plain;
+    xmas.dress(list, pal, 30);
+    CHECK(list[0].frame == &plain);
+    CHECK(list[1].frame == &xmas.bauble(9, pal));
+    CHECK(list[2].frame == &xmas.candy_cane(ChristmasRockets::cane_turn(7, 30), pal) && !list[2].mirrored);
+    CHECK(list[2].left == 190 && list[2].top == 70 && list[2].right == 211 && list[2].bottom == 91);
+
+    // A burst: its sparks fly out, the pops flash, it burns out.
+    World w;
+    CHECK(!xmas.active());
+    xmas.burst(w, nullptr, {1000, 1000, 40});
+    CHECK(xmas.active() && xmas.bursts().size() == 1);
+    CHECK(xmas.bursts()[0].sparks.size() == ChristmasRockets::kSparks);
+    CHECK(!xmas.lights().empty());
+    double widest = 0;
+    std::size_t flashes = 0, most_flashes = 0;
+    for (int f = 0; f < 60 * 3 && xmas.active(); ++f) {
+        xmas.advance(1.0 / 60);
+        for (const ChristmasRockets::Burst& b : xmas.bursts())
+            for (const ChristmasRockets::Spark& s : b.sparks) widest = std::max(widest, std::hypot(s.x - 1000, s.y - 1000));
+        most_flashes = std::max(most_flashes, xmas.glitter().size());
+        if (!xmas.bursts().empty()) flashes = xmas.bursts()[0].next_pop;
+    }
+    CHECK(!xmas.active());
+    CHECK(widest > 120 && widest < 260);
+    CHECK(flashes == pops.size() && most_flashes >= 2);
+    // Drawn: the sparks light the picture, never where the interface covers it.
+    xmas.burst(w, nullptr, {1000, 1000, 40});
+    xmas.advance(0.3);
+    const int width = 320, height = 240, left = (1000 - 1000) / 2 - width / 2, top = (1000 + 1000) / 4 - 80 - height / 2;
+    std::vector<std::uint32_t> argb(static_cast<std::size_t>(width) * height, 0xFF000000u);
+    std::vector<std::uint8_t> world_layer(argb.size(), 0), final_layer(argb.size(), 0);
+    for (int x = 0; x < width; ++x) final_layer[static_cast<std::size_t>(height / 2) * width + x] = 1;
+    xmas.draw(argb.data(), width, height, left, top, world_layer.data(), final_layer.data());
+    int lit = 0;
+    for (const std::uint32_t c : argb) lit += (c & 0xFFFFFF) != 0;
+    CHECK(lit > 200);
+    for (int x = 0; x < width; ++x) CHECK(argb[static_cast<std::size_t>(height / 2) * width + x] == 0xFF000000u);
+    xmas.clear(nullptr);
+    CHECK(!xmas.active() && xmas.lights().empty());
+}
+
 void test_save_fresh_slots() {
     World w;
     for (int i = 0; i < 3; ++i) {
@@ -2041,6 +2324,8 @@ int main() {
     test_gravity_step();
     test_random_range();
     test_save_fresh_slots();
+    test_christmas_rockets();
+    test_christmas_trees();
     std::printf(failures ? "%d failure(s)\n" : "all world checks passed\n", failures);
     return failures ? 1 : 0;
 }
