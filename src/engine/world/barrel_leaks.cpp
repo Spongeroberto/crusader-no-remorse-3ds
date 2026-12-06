@@ -46,6 +46,24 @@ std::uint32_t mix(std::uint32_t seed, int a, int b) {
 
 double unit(std::uint32_t h) { return (h & 0xFFFF) / 65535.0; }
 
+// Port (3DS): std::floor, then to int, for the values of the pixel loops
+// (well within an int): the same result, without the library call that
+// std::floor is on the 3DS (and on a PC without SSE4.1).
+template <typename T>
+int floor_int(T v) {
+    const int i = static_cast<int>(v);
+    return i - (v < static_cast<T>(i));
+}
+
+// Port (3DS): sin(a) within about 0.001 (a parabola, refined), for the
+// flames' sway: the library's sinf is costly on the 3DS, once a flame pixel.
+float fast_sin(float a) {
+    float u = a * 0.15915494f;  // turns
+    u -= static_cast<float>(floor_int(u + 0.5f));
+    const float y = 8 * u - 16 * u * std::abs(u);
+    return y * (0.775f + 0.225f * std::abs(y));
+}
+
 // Value noise, 0..1, features of one unit, from a table of 256 values.
 // @orig none: port-only barrel leaks
 float fast_noise(float x, float y, std::uint32_t seed) {
@@ -58,8 +76,8 @@ float fast_noise(float x, float y, std::uint32_t seed) {
         }
         return std::pair{t, perm};
     }();
-    const float fx = std::floor(x), fy = std::floor(y);
-    const int ix = static_cast<int>(fx), iy = static_cast<int>(fy);
+    const int ix = floor_int(x), iy = floor_int(y);
+    const float fx = static_cast<float>(ix), fy = static_cast<float>(iy);
     float tx = x - fx, ty = y - fy;
     tx = tx * tx * (3 - 2 * tx);
     ty = ty * ty * (3 - 2 * ty);
@@ -71,8 +89,14 @@ float fast_noise(float x, float y, std::uint32_t seed) {
     return top + (bottom - top) * ty;
 }
 
-int screen_x(double x, double y) { return static_cast<int>(std::floor((x - y) / 2)); }
-int screen_y(double x, double y, double z) { return static_cast<int>(std::floor((x + y) / 4 - z)); }
+// Port (3DS): a half-resolution screen keeps only the pixels of even x and
+// even y (Surface8::at); the pixel loops skip the others, whose work would
+// be thrown away (an oil pool cost 4 times what it shows there).
+int stored_step(const Surface8& screen) { return screen.half_resolution() ? 2 : 1; }
+int stored_from(const Surface8& screen, int from) { return screen.half_resolution() ? from + (from & 1) : from; }
+
+int screen_x(double x, double y) { return floor_int((x - y) / 2); }
+int screen_y(double x, double y, double z) { return floor_int((x + y) / 4 - z); }
 
 bool upright(std::uint16_t shape) { return shape == 0xAA; }
 
@@ -123,6 +147,12 @@ Bounds wet_bounds(const BarrelLeaks::Pool& p) {
 
 double depth_of(double field) { return std::clamp((field - 1) / 2, 0.0, 1.0); }
 
+// Pool::shade: wet there (the field 1 or more); its edge (depth under 0.08,
+// kRim) or deep in (over 0.6, kDeep), else kBody; deep enough to shine (over
+// 0.2); dark ash there once burnt, or burnt out while it burns.
+constexpr std::uint8_t kShadeWet = 1, kShadeRim = 2, kShadeDeep = 4, kShadeSheeny = 8, kShadeBurntDark = 16,
+                       kShadeAshDark = 32, kShadeUnknown = 0xFF;
+
 // @orig none: port-only barrel leaks
 std::vector<Solid> solids_around(const World& world, std::int32_t x0, std::int32_t y0, std::int32_t x1,
                                  std::int32_t y1) {
@@ -156,20 +186,42 @@ bool floor_under(const std::vector<Solid>& solids, double x, double y, double z,
 }
 
 // A pool at level z lies at (x, y): a floor there at that level, nothing
-// standing on it (the barrel that leaked aside).
+// standing on it (the barrel that leaked aside). Port (3DS): asked at the
+// corners of a grid, row by row: each row keeps the solids across it that
+// count at level z, so that a corner goes through a few of them, not all.
 // @orig none: port-only barrel leaks
-bool on_floor(const std::vector<Solid>& solids, double x, double y, std::int32_t z) {
-    const auto ix = static_cast<std::int32_t>(std::lround(x)), iy = static_cast<std::int32_t>(std::lround(y));
-    bool floor = false;
-    for (const Solid& s : solids) {
-        if (ix < s.x_left || ix > s.x || iy < s.y_far || iy > s.y) continue;
-        if (std::abs(s.z_top - z) <= kHeight) floor = true;
-        else if (s.z_top > z + kHeight && s.z <= z + 16) return false;  // standing there
+class FloorRows {
+public:
+    FloorRows(const std::vector<Solid>& solids, std::int32_t z, int rows) : solids_(solids), z_(z), rows_(rows) {}
+    // At (x, y), y that of row j.
+    bool at(double x, double y, int j) {
+        std::vector<const Solid*>& row = rows_[static_cast<std::size_t>(j)];
+        if (!built_[static_cast<std::size_t>(j)]) {
+            built_[static_cast<std::size_t>(j)] = true;
+            const auto iy = static_cast<std::int32_t>(std::lround(y));
+            for (const Solid& s : solids_) {
+                if (iy < s.y_far || iy > s.y) continue;
+                if (std::abs(s.z_top - z_) <= kHeight || (s.z_top > z_ + kHeight && s.z <= z_ + 16)) row.push_back(&s);
+            }
+        }
+        const auto ix = static_cast<std::int32_t>(std::lround(x));
+        bool floor = false;
+        for (const Solid* s : row) {
+            if (ix < s->x_left || ix > s->x) continue;
+            if (std::abs(s->z_top - z_) <= kHeight) floor = true;
+            else return false;  // standing there
+        }
+        return floor;
     }
-    return floor;
-}
 
-// Something standing on the floor at level z (as on_floor) lies across the
+private:
+    const std::vector<Solid>& solids_;
+    std::int32_t z_;
+    std::vector<std::vector<const Solid*>> rows_;
+    std::vector<bool> built_ = std::vector<bool>(rows_.size(), false);
+};
+
+// Something standing on the floor at level z (as FloorRows) lies across the
 // way from (ax, ay) to (bx, by): neither end under it.
 // @orig none: port-only barrel leaks
 bool walled_off(const std::vector<Solid>& solids, double ax, double ay, double bx, double by, std::int32_t z) {
@@ -274,14 +326,36 @@ int barrel_bullet_damage(std::uint16_t shape, int damage, int fire_type) {
 
 // @orig none: port-only barrel leaks
 double BarrelLeaks::field(const Pool& p, double x, double y) {
+    float noise[4];
+    field_noise(p, x, y, noise);
+    return field_with(p, x, y, field_warp(p), noise);
+}
+
+// The noise field() uses at (x, y): it depends on the place only.
+// @orig none: port-only barrel leaks
+void BarrelLeaks::field_noise(const Pool& p, double x, double y, float noise[4]) {
+    const auto fx = static_cast<float>(x), fy = static_cast<float>(y);
+    noise[0] = fast_noise(fx / 40, fy / 40, p.seed ^ 0x51u);
+    noise[1] = fast_noise(fx / 40 + 13.7f, fy / 40 + 7.1f, p.seed ^ 0x52u);
+    noise[2] = fast_noise(fx / 9, fy / 9, p.seed);
+    noise[3] = fast_noise(fx / 3.5f, fy / 3.5f, p.seed ^ 3);
+}
+
+// How far field() pushes the edge in and out.
+// @orig none: port-only barrel leaks
+double BarrelLeaks::field_warp(const Pool& p) {
     double extent = 0;
     for (const Lobe& l : p.lobes) extent = std::max(extent, l.r);
+    return std::min(kWarp, 0.3 * extent);
+}
+
+// field() from its warp and noise at (x, y).
+// @orig none: port-only barrel leaks
+double BarrelLeaks::field_with(const Pool& p, double x, double y, double warp, const float noise[4]) {
     // The edge pushed in and out by broad noise, so that the pool is no
     // round blob, then ragged on a finer scale.
-    const double warp = std::min(kWarp, 0.3 * extent);
-    const auto fx = static_cast<float>(x), fy = static_cast<float>(y);
-    const double ux = 2 * fast_noise(fx / 40, fy / 40, p.seed ^ 0x51u) - 1;
-    const double uy = 2 * fast_noise(fx / 40 + 13.7f, fy / 40 + 7.1f, p.seed ^ 0x52u) - 1;
+    const double ux = 2 * noise[0] - 1;
+    const double uy = 2 * noise[1] - 1;
     double s = 0;
     for (const Lobe& l : p.lobes) {
         if (l.r <= 0) continue;
@@ -289,7 +363,7 @@ double BarrelLeaks::field(const Pool& p, double x, double y) {
         const double dx = x + w * ux - l.x, dy = y + w * uy - l.y;
         s += l.r * l.r / (dx * dx + dy * dy + 1);
     }
-    return s * (0.8 + 0.28 * fast_noise(fx / 9, fy / 9, p.seed) + 0.12 * fast_noise(fx / 3.5f, fy / 3.5f, p.seed ^ 3));
+    return s * (0.8 + 0.28 * noise[2] + 0.12 * noise[3]);
 }
 
 // The pool's field on kGrid cells (cell corners), for drawing: the edge
@@ -300,6 +374,7 @@ double BarrelLeaks::field(const Pool& p, double x, double y) {
 void BarrelLeaks::build_field(const World& world, Pool& p, std::uint32_t tick) {
     p.field_tick = tick;
     p.field_dirty = false;
+    ++p.field_version;
     const Bounds bb = bounds_of(p);
     if (bb.x1 < bb.x0) {
         p.field_grid.clear();
@@ -310,15 +385,38 @@ void BarrelLeaks::build_field(const World& world, Pool& p, std::uint32_t tick) {
     p.field_w = static_cast<int>(std::ceil((bb.x1 - p.field_x) / kGrid)) + 2;
     p.field_h = static_cast<int>(std::ceil((bb.y1 - p.field_y) / kGrid)) + 2;
     p.field_grid.resize(static_cast<std::size_t>(p.field_w) * p.field_h);
+    // Port (3DS): the noise at the corners, kept from the build before
+    // where they were in it (the corners are those of the same grid).
+    std::vector<float> noise(p.field_grid.size() * 4);
+    for (int j = 0; j < p.field_h; ++j) {
+        for (int i = 0; i < p.field_w; ++i) {
+            const double x = p.field_x + i * kGrid, y = p.field_y + j * kGrid;
+            float* n = &noise[(static_cast<std::size_t>(j) * p.field_w + i) * 4];
+            const int oi = static_cast<int>(std::lround((x - p.noise_x) / kGrid));
+            const int oj = static_cast<int>(std::lround((y - p.noise_y) / kGrid));
+            if (oi >= 0 && oj >= 0 && oi < p.noise_w && oj < p.noise_h)
+                std::copy_n(&p.corner_noise[(static_cast<std::size_t>(oj) * p.noise_w + oi) * 4], 4, n);
+            else field_noise(p, x, y, n);
+        }
+    }
+    p.corner_noise = std::move(noise);
+    p.noise_x = p.field_x;
+    p.noise_y = p.field_y;
+    p.noise_w = p.field_w;
+    p.noise_h = p.field_h;
+    const double warp = field_warp(p);
     for (int j = 0; j < p.field_h; ++j)
-        for (int i = 0; i < p.field_w; ++i)
-            p.field_grid[static_cast<std::size_t>(j) * p.field_w + i] =
-                static_cast<float>(field(p, p.field_x + i * kGrid, p.field_y + j * kGrid));
+        for (int i = 0; i < p.field_w; ++i) {
+            const std::size_t k = static_cast<std::size_t>(j) * p.field_w + i;
+            p.field_grid[k] =
+                static_cast<float>(field_with(p, p.field_x + i * kGrid, p.field_y + j * kGrid, warp, &p.corner_noise[k * 4]));
+        }
     // The fuel on the floor round each lobe, corner by corner as far as it
     // runs on; the rest goes.
     const auto solids = solids_around(world, static_cast<std::int32_t>(p.field_x), static_cast<std::int32_t>(p.field_y),
                                       static_cast<std::int32_t>(p.field_x + p.field_w * kGrid),
                                       static_cast<std::int32_t>(p.field_y + p.field_h * kGrid));
+    FloorRows floors(solids, p.z, p.field_h);
     enum : std::uint8_t { kUnseen, kOpen, kShut };
     std::vector<std::uint8_t> seen(p.field_grid.size(), kUnseen);
     std::vector<int> queue;
@@ -330,7 +428,7 @@ void BarrelLeaks::build_field(const World& world, Pool& p, std::uint32_t tick) {
         const std::size_t k = static_cast<std::size_t>(j) * p.field_w + i;
         if (seen[k] == kUnseen) {
             const double x = p.field_x + i * kGrid, y = p.field_y + j * kGrid;
-            const bool open = p.field_grid[k] >= 1 && on_floor(solids, x, y, p.z);
+            const bool open = p.field_grid[k] >= 1 && floors.at(x, y, j);
             seen[k] = open ? kOpen : kShut;
             if (open) queue.push_back(static_cast<int>(k));
             return open;
@@ -396,10 +494,26 @@ void BarrelLeaks::build_field(const World& world, Pool& p, std::uint32_t tick) {
 }
 
 // @orig none: port-only barrel leaks
+std::uint8_t BarrelLeaks::shade_of(const Pool& p, double x, double y) {
+    const double s = field_at(p, x, y);
+    if (s < 1) return 0;
+    const double depth = depth_of(s);
+    const auto fx = static_cast<float>(x), fy = static_cast<float>(y);
+    const float ash = fast_noise(fx / 4, fy / 4, p.seed ^ 7);
+    std::uint8_t shade = kShadeWet;
+    if (depth < 0.08) shade |= kShadeRim;
+    else if (depth > 0.6) shade |= kShadeDeep;
+    if (depth > 0.2) shade |= kShadeSheeny;
+    if (ash + depth * 0.4 > 0.75) shade |= kShadeBurntDark;
+    if (ash > 0.6) shade |= kShadeAshDark;
+    return shade;
+}
+
+// @orig none: port-only barrel leaks
 double BarrelLeaks::field_at(const Pool& p, double x, double y) {
     if (p.field_grid.empty()) return field(p, x, y);
     const double gx = (x - p.field_x) / kGrid, gy = (y - p.field_y) / kGrid;
-    const int i = static_cast<int>(std::floor(gx)), j = static_cast<int>(std::floor(gy));
+    const int i = floor_int(gx), j = floor_int(gy);
     if (i < 0 || j < 0 || i + 1 >= p.field_w || j + 1 >= p.field_h) return 0;
     const double tx = gx - i, ty = gy - j;
     const float* row = &p.field_grid[static_cast<std::size_t>(j) * p.field_w + i];
@@ -1140,6 +1254,7 @@ void BarrelLeaks::ignite(const World& world, Pool& p, double x, double y, std::u
                                       static_cast<std::int32_t>(bb.x1), static_cast<std::int32_t>(bb.y1));
     p.patches.clear();
     p.patch_boxes.clear();
+    FloorRows floors(solids, p.z, p.grid_h);
     for (int pj = 0; pj < p.grid_h; pj += kPatch) {
         for (int pi = 0; pi < p.grid_w; pi += kPatch) {
             int i0 = pi + kPatch, j0 = pj + kPatch, i1 = pi - 1, j1 = pj - 1;
@@ -1147,7 +1262,7 @@ void BarrelLeaks::ignite(const World& world, Pool& p, double x, double y, std::u
                 for (int i = pi; i < std::min(pi + kPatch, p.grid_w); ++i) {
                     const double cx = p.grid_x + (i + 0.5) * kGrid, cy = p.grid_y + (j + 0.5) * kGrid;
                     const double s = field_at(p, cx, cy);
-                    if (s < 1 || !on_floor(solids, cx, cy, p.z)) continue;
+                    if (s < 1 || !floors.at(cx, cy, j)) continue;
                     p.fuel[static_cast<std::size_t>(j) * p.grid_w + i] = static_cast<float>(depth_of(s));
                     i0 = std::min(i0, i);
                     j0 = std::min(j0, j);
@@ -1203,7 +1318,7 @@ float BarrelLeaks::fire_strength(const Pool& p, std::uint32_t tick) const {
 double BarrelLeaks::reached(const Pool& p, double x, double y, std::uint32_t tick) const {
     const double gone = static_cast<double>(tick - p.lit_at) * kSpread;
     const double gx = (x - p.grid_x) / kGrid, gy = (y - p.grid_y) / kGrid;
-    const int i = static_cast<int>(std::floor(gx)), j = static_cast<int>(std::floor(gy));
+    const int i = floor_int(gx), j = floor_int(gy);
     if (p.arrive.empty() || i < 0 || j < 0 || i >= p.grid_w || j >= p.grid_h) return gone - arrival(p, x, y);
     const double tx = gx - i, ty = gy - j;
     const float* row = &p.arrive[static_cast<std::size_t>(j) * (p.grid_w + 1) + i];
@@ -1224,18 +1339,53 @@ double BarrelLeaks::arrival(const Pool& p, double x, double y) {
 // @orig none: port-only barrel leaks
 double BarrelLeaks::fire_at(const Pool& p, double x, double y, std::uint32_t tick) const {
     if (!p.burning || p.fuel.empty()) return 0;
-    const int i = static_cast<int>(std::floor((x - p.grid_x) / kGrid));
-    const int j = static_cast<int>(std::floor((y - p.grid_y) / kGrid));
+    const int i = floor_int((x - p.grid_x) / kGrid);
+    const int j = floor_int((y - p.grid_y) / kGrid);
     if (i < 0 || j < 0 || i >= p.grid_w || j >= p.grid_h) return 0;
     if (p.fuel[static_cast<std::size_t>(j) * p.grid_w + i] < 0) return 0;
     return fire_from(p, x, y, tick, reached(p, x, y, tick));
 }
 
 // @orig none: port-only barrel leaks
+BarrelLeaks::FireNow BarrelLeaks::fire_now(const Pool& p, std::uint32_t tick) const {
+    FireNow now;
+    now.gone = static_cast<double>(tick - p.lit_at) * kSpread;
+    const double age = tick - p.lit_at;
+    now.dying = std::max(0.0, (age / p.burn_ticks - 0.55) / 0.45);
+    now.strength = fire_strength(p, tick);
+    return now;
+}
+
+// @orig none: port-only barrel leaks
+double BarrelLeaks::fire_here(const Pool& p, const FireNow& now, double x, double y, double* come_out) const {
+    const double gx = (x - p.grid_x) / kGrid, gy = (y - p.grid_y) / kGrid;
+    const int i = floor_int(gx), j = floor_int(gy);
+    const bool inside = i >= 0 && j >= 0 && i < p.grid_w && j < p.grid_h;
+    const bool burns = p.burning && !p.fuel.empty() && inside;
+    const float fuel = burns ? p.fuel[static_cast<std::size_t>(j) * p.grid_w + i] : -1.0f;
+    // Without come_out, not worked out where there is no fire anyway.
+    if (!come_out && (fuel < 0 || fuel < now.dying)) return 0;
+    double come = 0;
+    if (p.arrive.empty() || !inside) {
+        come = now.gone - arrival(p, x, y);
+    } else {
+        const double tx = gx - i, ty = gy - j;
+        const float* row = &p.arrive[static_cast<std::size_t>(j) * (p.grid_w + 1) + i];
+        const double top = row[0] + (row[1] - row[0]) * tx;
+        const double bottom = row[p.grid_w + 1] + (row[p.grid_w + 2] - row[p.grid_w + 1]) * tx;
+        come = now.gone - (top + (bottom - top) * ty);
+    }
+    if (come_out) *come_out = come;
+    if (come <= 0 || fuel < 0 || fuel < now.dying) return 0;
+    return (0.5 + 0.4 * fuel) * std::min(1.0, come / 12) * std::min(1.0, (fuel - now.dying) * 8 + 0.25) *
+           now.strength;
+}
+
+// @orig none: port-only barrel leaks
 double BarrelLeaks::fire_from(const Pool& p, double x, double y, std::uint32_t tick, double come) const {
     if (come <= 0 || !p.burning || p.fuel.empty()) return 0;
-    const int i = static_cast<int>(std::floor((x - p.grid_x) / kGrid));
-    const int j = static_cast<int>(std::floor((y - p.grid_y) / kGrid));
+    const int i = floor_int((x - p.grid_x) / kGrid);
+    const int j = floor_int((y - p.grid_y) / kGrid);
     if (i < 0 || j < 0 || i >= p.grid_w || j >= p.grid_h) return 0;
     const float fuel = p.fuel[static_cast<std::size_t>(j) * p.grid_w + i];
     if (fuel < 0) return 0;
@@ -1248,7 +1398,7 @@ double BarrelLeaks::fire_from(const Pool& p, double x, double y, std::uint32_t t
 
 // @orig none: port-only barrel leaks
 void BarrelLeaks::prepare(const World& world, const Palette& game_palette, const std::vector<DrawItem>& list,
-                          int view_left, int view_top, int width, int height) {
+                          int view_left, int view_top, int width, int height, bool half_resolution) {
     if (world.current_map() != map_) {
         clear();
         map_ = world.current_map();
@@ -1258,7 +1408,10 @@ void BarrelLeaks::prepare(const World& world, const Palette& game_palette, const
     glowing_.clear();
     reflected_ = 0;
     ++frame_;
-    const std::size_t pixels = static_cast<std::size_t>(std::max(width, 0)) * static_cast<std::size_t>(std::max(height, 0));
+    stored_shift_ = half_resolution ? 1 : 0;
+    stored_width_ = std::max(width, 0) >> stored_shift_;
+    const std::size_t pixels =
+        static_cast<std::size_t>(stored_width_) * static_cast<std::size_t>(std::max(height, 0) >> stored_shift_);
     if (flames_.size() != pixels) {
         flames_.assign(pixels, Flame{});
         for (auto* v : {&floor_frame_, &pool_frame_}) v->assign(pixels, 0);
@@ -1335,6 +1488,31 @@ void BarrelLeaks::prepare(const World& world, const Palette& game_palette, const
                std::min(screen_x(bb.x1, bb.y0) - view_left_ + 1, width), std::min(screen_y(bb.x1, bb.y1, p.z) - view_top_ + 1, height)};
         if (r.left < r.right && r.top < r.bottom) mirror_areas_.push_back(r);
     }
+    // Port (3DS): the same, merged (see mirror_rows_).
+    const auto merge = [](std::vector<Span>& spans) {
+        std::sort(spans.begin(), spans.end(), [](const Span& a, const Span& b) { return a.first < b.first; });
+        std::size_t n = 0;
+        for (std::size_t i = 0; i < spans.size(); ++i) {
+            if (n > 0 && spans[i].first <= spans[n - 1].last) spans[n - 1].last = std::max(spans[n - 1].last, spans[i].last);
+            else spans[n++] = spans[i];
+        }
+        spans.resize(n);
+    };
+    for (auto* lists : {&mirror_rows_, &mirror_columns_, &mirror_column_areas_}) {
+        lists->resize(static_cast<std::size_t>(lists == &mirror_rows_ ? std::max(height, 0) : std::max(width, 0)));
+        for (auto& spans : *lists) spans.clear();
+    }
+    for (const Rect& r : mirror_areas_) {
+        for (int y = r.top; y < r.bottom; ++y) mirror_rows_[static_cast<std::size_t>(y)].push_back({r.left, r.right});
+        for (int x = r.left; x < r.right; ++x) mirror_column_areas_[static_cast<std::size_t>(x)].push_back({r.top, r.bottom});
+    }
+    if (mirror_areas_.size() > 1)
+        for (auto& spans : mirror_rows_) merge(spans);
+    for (std::size_t x = 0; x < mirror_column_areas_.size(); ++x) {
+        if (mirror_column_areas_[x].empty()) continue;
+        mirror_columns_[x] = mirror_column_areas_[x];
+        merge(mirror_columns_[x]);
+    }
     // Each patch of fire right after the last item it must be drawn over (the
     // box of its fuel in the game's draw order), before the items in front.
     fire_after_.clear();
@@ -1376,7 +1554,7 @@ void BarrelLeaks::put(Surface8& screen, int x, int y, Tone tone, bool glows) {
     if (!q) return;
     std::uint8_t& p = *q;
     p = tone_[tone][p];
-    if (glows) glowing_.emplace_back(static_cast<std::uint32_t>(y) * static_cast<std::uint32_t>(screen.width) + x, p);
+    if (glows && glow_wanted_) glowing_.emplace_back(static_cast<std::uint32_t>(y) * static_cast<std::uint32_t>(screen.width) + x, p);
 }
 
 // @orig none: port-only barrel leaks
@@ -1404,7 +1582,7 @@ bool BarrelLeaks::opaque(const DrawItem& d, int sx, int sy) const {
 // @orig none: port-only barrel leaks
 void BarrelLeaks::draw_first(Surface8& screen) {
     if (!tone_ready_) return;
-    for (const auto& [pi, k] : fire_first_) draw_patch(screen, pools_[pi], pools_[pi].patches[k]);
+    draw_fires(screen, fire_first_);
 }
 
 // @orig none: port-only barrel leaks
@@ -1432,7 +1610,7 @@ void BarrelLeaks::draw(Surface8& screen, const DrawItem& d, std::size_t index) {
         for (std::size_t k : found->second) draw_wall_fire(screen, d, wall_fires_[k]);
     }
     if (const auto found = fire_after_.find(index); found != fire_after_.end()) {
-        for (const auto& [pi, k] : found->second) draw_patch(screen, pools_[pi], pools_[pi].patches[k]);
+        draw_fires(screen, found->second);
     }
 }
 
@@ -1452,9 +1630,23 @@ void BarrelLeaks::draw_pool(Surface8& screen, const DrawItem& d, const Pool& p) 
     const int top = std::max({d.top, screen_y(x0, y0, p.z) - view_top_ - 1, 0});
     const int bottom = std::min({d.bottom, screen_y(x1, y1, p.z) - view_top_ + 2, screen.height});
     const std::uint32_t tick = now_;
+    const FireNow fire = p.burning ? fire_now(p, tick) : FireNow{};
     const std::vector<std::uint8_t>& mask = mask_of(*d.frame);
-    for (int py = top; py < bottom; ++py) {
-        for (int px = left; px < right; ++px) {
+    // The pool's shade at each pixel, kept while its field is (see Pool).
+    const bool kept = !p.field_grid.empty();
+    if (kept && (p.shade.empty() || p.shade_version != p.field_version)) {
+        p.shade_x = screen_x(bb.x0, bb.y1) - 1;
+        p.shade_y = screen_y(bb.x0, bb.y0, p.z) - 1;
+        p.shade_w = std::max(0, screen_x(bb.x1, bb.y0) + 2 - p.shade_x);
+        p.shade_h = std::max(0, screen_y(bb.x1, bb.y1, p.z) + 2 - p.shade_y);
+        p.shade.assign(static_cast<std::size_t>(p.shade_w) * p.shade_h, kShadeUnknown);
+        p.shade_version = p.field_version;
+    }
+    const int step = stored_step(screen);
+    for (int py = stored_from(screen, top); py < bottom; py += step) {
+        const int sy = py + view_top_ - p.shade_y;
+        const bool row_kept = kept && sy >= 0 && sy < p.shade_h;
+        for (int px = stored_from(screen, left); px < right; px += step) {
             // The point of the floor's top seen at this pixel.
             const double a = 2.0 * (px + view_left_ + 0.5), b = 4.0 * (py + view_top_ + 0.5 + p.z);
             const double x = (a + b) / 2, y = (b - a) / 2;
@@ -1463,26 +1655,34 @@ void BarrelLeaks::draw_pool(Surface8& screen, const DrawItem& d, const Pool& p) 
             if (x < hx0 - 2 || x > hx1 + 2 || y < hy0 - 2 || y > hy1 + 2) continue;
             const int mx = d.mirrored ? d.right - 1 - px : px - d.left, my = py - d.top;
             if (!mask[static_cast<std::size_t>(my) * d.frame->width + mx]) continue;
-            const double s = field_at(p, x, y);
-            if (s < 1) continue;
-            const double depth = depth_of(s);
-            const auto fx = static_cast<float>(x), fy = static_cast<float>(y);
+            const int sx = px + view_left_ - p.shade_x;
+            std::uint8_t* kept_shade =
+                row_kept && sx >= 0 && sx < p.shade_w ? &p.shade[static_cast<std::size_t>(sy) * p.shade_w + sx] : nullptr;
+            std::uint8_t shade = kept_shade ? *kept_shade : kShadeUnknown;
+            if (shade == kShadeUnknown) {
+                shade = shade_of(p, x, y);
+                if (kept_shade) *kept_shade = shade;
+            }
+            if (!(shade & kShadeWet)) continue;
             if (p.burnt) {
-                put(screen, px, py, fast_noise(fx / 4, fy / 4, p.seed ^ 7) + depth * 0.4 > 0.75 ? kAshDark : kAsh);
+                put(screen, px, py, shade & kShadeBurntDark ? kAshDark : kAsh);
                 continue;
             }
-            if (const double come = p.burning ? reached(p, x, y, tick) : 0; come > 0) {
+            double come = 0;
+            const double hot = p.burning ? fire_here(p, fire, x, y, &come) : 0;
+            if (come > 0) {
                 // Glowing under the fire, burnt where it went out.
-                if (fire_from(p, x, y, tick, come) > 0) put(screen, px, py, kHot, true);
-                else put(screen, px, py, fast_noise(fx / 4, fy / 4, p.seed ^ 7) > 0.6 ? kAshDark : kAsh);
+                if (hot > 0) put(screen, px, py, kHot, true);
+                else put(screen, px, py, shade & kShadeAshDark ? kAshDark : kAsh);
                 continue;
             }
-            Tone tone = depth < 0.08 ? kRim : depth > 0.6 ? kDeep : kBody;
-            const bool sheen = depth > 0.2 && fast_noise(fx / 16 + tick * 0.004f, fy / 9, p.seed ^ 1) > 0.84f;
-            if (sheen) tone = kSheen;
-            put(screen, px, py, tone);
-            if (depth >= 0.08 && !sheen) {
-                const std::size_t j = static_cast<std::size_t>(py) * screen.width + px;
+            const auto fx = static_cast<float>(x), fy = static_cast<float>(y);
+            const Tone tone = shade & kShadeRim ? kRim : shade & kShadeDeep ? kDeep : kBody;
+            const bool sheen =
+                (shade & kShadeSheeny) && fast_noise(fx / 16 + tick * 0.004f, fy / 9, p.seed ^ 1) > 0.84f;
+            put(screen, px, py, sheen ? kSheen : tone);
+            if (!(shade & kShadeRim) && !sheen) {
+                const std::size_t j = slot(px, py);
                 const std::uint8_t* q = screen.at(px, py);
                 if (q && j < pool_frame_.size()) {
                     pool_frame_[j] = frame_;
@@ -1497,16 +1697,22 @@ void BarrelLeaks::draw_pool(Surface8& screen, const DrawItem& d, const Pool& p) 
 // @orig none: port-only barrel leaks
 void BarrelLeaks::mark_floor(const Surface8& screen, const DrawItem& d) {
     const std::vector<std::uint8_t>& mask = mask_of(*d.frame);
-    for (const Rect& r : mirror_areas_) {
-        for (int py = std::max(r.top, d.top); py < std::min(r.bottom, d.bottom); ++py) {
-            for (int px = std::max(r.left, d.left); px < std::min(r.right, d.right); ++px) {
-                const int mx = d.mirrored ? d.right - 1 - px : px - d.left;
-                if (!mask[static_cast<std::size_t>(py - d.top) * d.frame->width + mx]) continue;
-                const std::size_t j = static_cast<std::size_t>(py) * screen.width + px;
-                const std::uint8_t* q = screen.at(px, py);
-                if (!q || j >= floor_frame_.size()) continue;
-                floor_frame_[j] = frame_;
-                floor_colour_[j] = *q;
+    const int step = stored_step(screen), shift = step - 1;
+    const int y1 = std::min({d.bottom, screen.height, static_cast<int>(mirror_rows_.size())});
+    for (int py = stored_from(screen, std::max(d.top, 0)); py < y1; py += step) {
+        const std::vector<Span>& spans = mirror_rows_[static_cast<std::size_t>(py)];
+        if (spans.empty()) continue;
+        // The rows of the screen (stored), of the frame's mask, of the marks.
+        const std::uint8_t* src = screen.row(py >> shift);
+        const std::uint8_t* m = mask.data() + static_cast<std::size_t>(py - d.top) * d.frame->width;
+        const std::size_t j = slot(0, py);
+        if (j + static_cast<std::size_t>(stored_width_) > floor_frame_.size()) break;
+        for (const Span& span : spans) {
+            const int x1 = std::min({span.last, d.right, screen.width});
+            for (int px = stored_from(screen, std::max({span.first, d.left, 0})); px < x1; px += step) {
+                if (!m[d.mirrored ? d.right - 1 - px : px - d.left]) continue;
+                floor_frame_[j + (px >> shift)] = frame_;
+                floor_colour_[j + (px >> shift)] = src[px >> shift];
             }
         }
     }
@@ -1593,6 +1799,8 @@ void BarrelLeaks::fire_column(Surface8& screen, int px, int bottom, const std::v
     if (px < 0 || px >= screen.width || height < 2) return;
     const float t = static_cast<float>(now_);
     const float decay = 1.0f / height;
+    const int shift = stored_step(screen) - 1;
+    if (px & shift) return;  // a column a half-resolution screen keeps none of
     const float x = static_cast<float>(px + view_left_);
     float m = 0;
     const int n = static_cast<int>(base.size());
@@ -1605,11 +1813,10 @@ void BarrelLeaks::fire_column(Surface8& screen, int px, int bottom, const std::v
         }
         const int py = bottom - k;
         if (py < 0) break;
-        if (py >= screen.height) continue;
-        const std::size_t j = static_cast<std::size_t>(py) * static_cast<std::size_t>(screen.width) + px;
-        std::uint8_t* q = screen.at(px, py);
-        if (!q || j >= flames_.size()) continue;
-        std::uint8_t& pixel = *q;
+        if (py >= screen.height || ((px | py) & shift)) continue;  // off the screen, or not stored
+        const std::size_t j = slot(px, py);
+        if (j >= flames_.size()) continue;
+        std::uint8_t& pixel = screen.row(py >> shift)[px >> shift];
         Flame& f = flames_[j];
         const bool drawn = f.heat_frame == frame_ && f.colour == pixel;
         if (drawn && f.heat >= m * 1.47f) continue;  // as hot as it can get here
@@ -1617,7 +1824,7 @@ void BarrelLeaks::fire_column(Surface8& screen, int px, int bottom, const std::v
         // overlap).
         if (f.noise_frame != frame_ || f.seed != seed) {
             const float y = static_cast<float>(py + view_top_);
-            const float sway = 1.3f * std::sin(y * 0.19f + t * 0.08f + x * 0.05f);
+            const float sway = 1.3f * fast_sin(y * 0.19f + t * 0.08f + x * 0.05f);
             // Streaks taller than wide, rising faster than the flames.
             const float n1 = fast_noise((x + sway) / 3.2f, (y + t * 1.9f) / 11.0f, seed);
             const float n2 = fast_noise(x / 1.7f, (y + t * 3.1f) / 5.0f, seed + 101);
@@ -1641,33 +1848,110 @@ void BarrelLeaks::fire_column(Surface8& screen, int px, int bottom, const std::v
     }
 }
 
-// A patch of a burning pool: for each column of its screen, how strongly
-// each row of its floor burns, then the flames off them.
+// Patches of a burning pool drawn at the same place in the draw order: for
+// each column of their screen, how strongly each row of their floor burns,
+// then the flames off them. Port (3DS): all of them in one column, not one
+// patch after another: the flames rising off a patch go up over those
+// behind it, each pixel worked out once, at the hottest of them (no longer
+// tinted again by each patch whose flames reach it).
 // @orig none: port-only barrel leaks
-void BarrelLeaks::draw_patch(Surface8& screen, const Pool& p, std::pair<int, int> patch) {
+void BarrelLeaks::draw_patches(Surface8& screen, const Pool& p, const std::vector<std::pair<int, int>>& patches) {
     const float strength = fire_strength(p, now_);
-    if (strength <= 0) return;
-    const double x0 = p.grid_x + patch.first * kGrid, y0 = p.grid_y + patch.second * kGrid;
-    const double x1 = x0 + kPatch * kGrid, y1 = y0 + kPatch * kGrid;
-    const int left = screen_x(x0, y1) - view_left_, right = screen_x(x1, y0) - view_left_;
-    const int top = screen_y(x0, y0, p.z) - view_top_, bottom = screen_y(x1, y1, p.z) - view_top_;
+    if (strength <= 0 || !p.burning || p.fuel.empty()) return;
+    const FireNow fire = fire_now(p, now_);
+    // Port (3DS): each patch's box of the cells that may burn now (fuel
+    // there, not yet burnt out): fire_here is 0 everywhere else.
+    boxes_.clear();
+    for (const auto& patch : patches) {
+        int i0 = patch.first + kPatch, j0 = patch.second + kPatch, i1 = -1, j1 = -1;
+        for (int j = std::max(patch.second, 0); j < std::min(patch.second + kPatch, p.grid_h); ++j) {
+            for (int i = std::max(patch.first, 0); i < std::min(patch.first + kPatch, p.grid_w); ++i) {
+                const float fuel = p.fuel[static_cast<std::size_t>(j) * p.grid_w + i];
+                if (fuel < 0 || fuel < fire.dying) continue;
+                i0 = std::min(i0, i);
+                j0 = std::min(j0, j);
+                i1 = std::max(i1, i);
+                j1 = std::max(j1, j);
+            }
+        }
+        if (i1 < i0) continue;
+        PatchBox box;
+        box.x0 = p.grid_x + i0 * kGrid;
+        box.y0 = p.grid_y + j0 * kGrid;
+        box.x1 = p.grid_x + (i1 + 1) * kGrid;
+        box.y1 = p.grid_y + (j1 + 1) * kGrid;
+        box.left = screen_x(box.x0, box.y1) - view_left_;
+        box.right = screen_x(box.x1, box.y0) - view_left_;
+        box.top = screen_y(box.x0, box.y0, p.z) - view_top_;
+        box.bottom = screen_y(box.x1, box.y1, p.z) - view_top_;
+        boxes_.push_back(box);
+    }
+    if (boxes_.empty()) return;
+    int left = boxes_[0].left, right = boxes_[0].right, top = boxes_[0].top, bottom = boxes_[0].bottom;
+    for (const PatchBox& box : boxes_) {
+        left = std::min(left, box.left);
+        right = std::max(right, box.right);
+        top = std::min(top, box.top);
+        bottom = std::max(bottom, box.bottom);
+    }
     const float t = static_cast<float>(now_);
-    for (int px = std::max(left, 0); px <= std::min(right, screen.width - 1); ++px) {
+    const int shift = stored_step(screen) - 1;
+    const double c = view_top_ + 0.5 + p.z;
+    for (int px = stored_from(screen, std::max(left, 0)); px <= std::min(right, screen.width - 1);
+         px += stored_step(screen)) {
         column_.assign(static_cast<std::size_t>(bottom - top + 1), 0.0f);
         bool any = false;
-        for (int k = 0; k <= bottom - top; ++k) {
-            const int py = bottom - k;
-            const double a = 2.0 * (px + view_left_ + 0.5), b = 4.0 * (py + view_top_ + 0.5 + p.z);
-            const double x = (a + b) / 2, y = (b - a) / 2;
-            if (x < x0 || x >= x1 || y < y0 || y >= y1) continue;
-            const float f = static_cast<float>(fire_at(p, x, y, now_));
-            column_[static_cast<std::size_t>(k)] = f;
-            any = any || f > 0;
+        const double a = 2.0 * (px + view_left_ + 0.5);
+        for (const PatchBox& box : boxes_) {
+            if (px < box.left || px > box.right) continue;
+            // The rows of the column in the box (a row more each way: the
+            // test below decides), b = 4 (py + c) between its x and y edges.
+            const double b_lo = std::max(2 * box.x0 - a, 2 * box.y0 + a);
+            const double b_hi = std::min(2 * box.x1 - a, 2 * box.y1 + a);
+            if (b_hi < b_lo) continue;
+            const int py_lo = std::max(box.top, floor_int(b_lo / 4 - c) - 1);
+            const int py_hi = std::min(box.bottom, floor_int(b_hi / 4 - c) + 1);
+            bool was_in = false;  // the row under in the box
+            for (int k = bottom - py_hi; k <= bottom - py_lo; ++k) {
+                const int py = bottom - k;
+                const double b = 4.0 * (py + c);
+                const double x = (a + b) / 2, y = (b - a) / 2;
+                if (x < box.x0 || x >= box.x1 || y < box.y0 || y >= box.y1) {
+                    was_in = false;
+                    continue;
+                }
+                // Port (3DS): a row a half-resolution screen keeps none of
+                // takes the fire of the row under it, when in the box too
+                // (half a stored pixel off at most; the flames only rise
+                // off it).
+                const bool under = k > 0 && (py & shift) && was_in;
+                was_in = true;
+                const float f = under ? column_[static_cast<std::size_t>(k - 1)]
+                                      : static_cast<float>(fire_here(p, fire, x, y, nullptr));
+                column_[static_cast<std::size_t>(k)] = f;
+                any = any || f > 0;
+            }
         }
         if (!any) continue;
         // Taller here, lower there, slowly changing.
         const float tall = 0.45f + 0.9f * fast_noise((px + view_left_) / 9.0f + t * 0.012f, t * 0.006f, p.seed);
         fire_column(screen, px, bottom, column_, kFlameHeight * p.flames * strength * tall, p.seed);
+    }
+}
+
+// The patches of fire (pool, patch) drawn at one place in the draw order,
+// those of a pool together (draw_patches), the pools in their order.
+// @orig none: port-only barrel leaks
+void BarrelLeaks::draw_fires(Surface8& screen, const std::vector<std::pair<std::size_t, std::size_t>>& fires) {
+    for (std::size_t e = 0; e < fires.size(); ++e) {
+        const std::size_t pi = fires[e].first;
+        bool done = false;
+        for (std::size_t f = 0; f < e && !done; ++f) done = fires[f].first == pi;
+        if (done) continue;
+        group_.clear();
+        for (std::size_t f = e; f < fires.size(); ++f)
+            if (fires[f].first == pi) group_.push_back(pools_[pi].patches[fires[f].second]);
+        draw_patches(screen, pools_[pi], group_);
     }
 }
 
@@ -1682,7 +1966,7 @@ void BarrelLeaks::draw_wall_fire(Surface8& screen, const DrawItem& d, const Wall
     const float r = w.r;
     const int reach = static_cast<int>(r) + 2;
     const int bottom = cy + reach;
-    for (int px = cx - reach / 2 - 2; px <= cx + reach / 2 + 2; ++px) {
+    for (int px = stored_from(screen, cx - reach / 2 - 2); px <= cx + reach / 2 + 2; px += stored_step(screen)) {
         if (px < 0 || px >= screen.width) continue;
         column_.assign(static_cast<std::size_t>(2 * reach + 1), 0.0f);
         bool any = false;
@@ -1732,7 +2016,8 @@ void BarrelLeaks::body_fire(Surface8& screen, const DrawItem& d, float strength,
                             std::uint32_t seed) {
     const float t = static_cast<float>(now_);
     const int rows = d.bottom - d.top;
-    for (int px = std::max(d.left, 0); px < std::min(d.right, screen.width); ++px) {
+    for (int px = stored_from(screen, std::max(d.left, 0)); px < std::min(d.right, screen.width);
+         px += stored_step(screen)) {
         column_.assign(static_cast<std::size_t>(rows), 0.0f);
         bool any = false;
         for (int k = 0; k < rows; ++k) {
@@ -1783,24 +2068,32 @@ void BarrelLeaks::draw_last(Surface8& screen) {
 // @orig none: port-only barrel leaks
 void BarrelLeaks::reflect(Surface8& screen) {
     const float t = static_cast<float>(now_);
-    for (const Rect& r : mirror_areas_) {
-        for (int px = r.left; px < r.right; ++px) {
+    const int shift = stored_step(screen) - 1;
+    const int columns = std::min(screen.width, static_cast<int>(mirror_columns_.size()));
+    for (int px = 0; px < columns; px += stored_step(screen)) {
+        // Port (3DS): down each of the column's merged areas at once (see
+        // mirror_rows_); the floor all the way up to the top of the highest
+        // area holding the pixel, as when they were gone through one by one.
+        const std::vector<Span>& areas = mirror_column_areas_[static_cast<std::size_t>(px)];
+        for (const Span& merged : mirror_columns_[static_cast<std::size_t>(px)]) {
             int run = 0;
-            for (int py = r.top; py < r.bottom; ++py) {
-                const std::size_t j = static_cast<std::size_t>(py) * screen.width + px;
-                if (j >= floor_frame_.size()) break;
-                std::uint8_t* q = screen.at(px, py);
-                if (!q) {
+            for (int py = std::max(merged.first, 0); py < std::min(merged.last, screen.height); ++py) {
+                if (py & shift) {
                     // Port (3DS): a row a half-resolution screen keeps no
                     // pixel of continues the floor run of the row above.
                     if (run > 0) ++run;
                     continue;
                 }
-                std::uint8_t& pixel = *q;
+                const std::size_t j = slot(px, py);
+                if (j >= floor_frame_.size()) break;
+                std::uint8_t& pixel = screen.row(py >> shift)[px >> shift];
                 const bool floor = floor_frame_[j] == frame_ && floor_colour_[j] == pixel;
                 run = floor ? run + 1 : 0;
                 if (!floor || pool_frame_[j] != frame_ || pool_colour_[j] != pixel) continue;
-                if (run >= py - r.top + 1) continue;  // floor all the way up: nothing to mirror
+                int top = py;
+                for (const Span& area : areas)
+                    if (area.first <= py && py < area.last) top = std::min(top, area.first);
+                if (run >= py - top + 1) continue;  // floor all the way up: nothing to mirror
                 const int sample_y = py - 2 * run + 1;
                 const int wave = fast_noise(px * 0.35f, py * 0.6f + t * 0.05f, 0x3D) > 0.62f ? 1 : 0;
                 const int sample_x = std::min(px + wave, screen.width - 1);
