@@ -91,7 +91,16 @@ DataInfo iso_info(const IsoImage& iso) {
     return info;
 }
 
-// The game directly in `path` (a folder or a CD image), without looking deeper.
+// The CD image of a Steam or EA App install: data/Game/GAME.BIN, beside an
+// install folder that lacks part of the game (README.md, "Digital versions").
+fs::path store_iso(const fs::path& dir) {
+    const fs::path data = child(dir, "data");
+    const fs::path game = data.empty() ? fs::path() : child(data, "Game");
+    return game.empty() ? fs::path() : find_iso(game);
+}
+
+// The game directly in `path` (a folder or a CD image), without looking deeper
+// than a store's own layout.
 std::optional<GameSource> look_at(const fs::path& path) {
     std::error_code error;
     GameSource s;
@@ -102,6 +111,7 @@ std::optional<GameSource> look_at(const fs::path& path) {
     } else if (fs::is_directory(path, error)) {
         if (!child(path, "STATIC").empty()) folder = path;
         s.iso = find_iso(path);
+        if (s.iso.empty()) s.iso = store_iso(path);
     }
     if (folder.empty() && s.iso.empty()) return std::nullopt;
 
