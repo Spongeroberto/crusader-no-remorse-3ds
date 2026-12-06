@@ -22,6 +22,10 @@ jobs:
   build:
     name: Build and test (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
+    # MSVC (Windows) reads CL: /MP compiles each target's files in parallel, as
+    # make does on Linux; --parallel alone only builds separate targets at once.
+    env:
+      CL: /MP
     strategy:
       fail-fast: false
       matrix:
