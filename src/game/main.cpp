@@ -1,7 +1,7 @@
 // crusader: runs the game from a saved game (milestone 1: the world runs, the
 // camera moves with the arrow keys).
 //
-//   crusader [data | game.iso | GAME.GOG] [--mod DIR] [--save N | --new-game | --map N [--egg E]] [-laurie] [--fullscreen] [--auto-save-names]  (neither: the start-up movies, then the menu) [--movie NAME | --movie-overlay NAME] [--frames N [--scroll DX DY] [--walk] [--fire] [--laser | --laser-green [--turn N]] [--load FILE] [--use ID] [--hit ID] [--menu | --menu-load | --menu-credits | --menu-options | --menu-gamepad | --menu-display | --menu-new | --menu-no-limit] --png out.png [--wav out.wav] [--save-to FILE]]
+//   crusader [data | game.iso | GAME.GOG] [--mod DIR] [--save N | --new-game | --map N [--egg E]] [-laurie] [--christmas] [--fullscreen] [--auto-save-names]  (neither: the start-up movies, then the menu) [--movie NAME | --movie-overlay NAME] [--frames N [--scroll DX DY] [--walk] [--fire] [--laser | --laser-red | --laser-green | --laser-blue [--turn N]] [--load FILE] [--use ID] [--hit ID] [--menu | --menu-load | --menu-credits | --menu-options | --menu-gamepad | --menu-display | --menu-new | --menu-no-limit] --png out.png [--wav out.wav] [--save-to FILE]]
 //
 // With --png, runs N frames of 1/60 s without a window, moving the camera by
 // (DX, DY) usecode units per frame or making the player walk, and writes the
@@ -19,11 +19,13 @@
 // and DIR/news.json instead of the network, as if the player agreed
 // (--online-ask: as if not asked yet); --menu-news, with --png, opens the
 // news from the menu.
-// --laser switches the laser sight on (laser_sight.hpp, --laser-green: a green
-// one) and draws it on the
+// --laser switches the laser sight on (laser_sight.hpp, --laser-red,
+// --laser-green or --laser-blue pick its colour) and draws it on the
 // picture; --turn N then holds the right arrow (N > 0) or the left (N < 0)
 // for the last |N| frames, turning the aim. --load FILE loads that saved game
 // instead of a slot.
+// --christmas turns the Christmas mode on whatever the date (christmas_hat.hpp,
+// christmas_rockets.hpp).
 // --perf shows the performance overlay from the start (F11 switches it in
 // play): where a frame's time goes, the 3D lighting's part step by step.
 // --original shows the original display (F3 switches it in play: the
@@ -69,8 +71,16 @@
 #include "platform/sdl_input.hpp"
 #include "platform/sdl_presenter.hpp"
 
+#ifndef __ANDROID__
 #define SDL_MAIN_HANDLED
+#endif
 #include <SDL.h>
+#ifdef __ANDROID__
+#include <SDL_system.h>
+#include <jni.h>
+#include <mutex>
+#include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <cctype>
@@ -366,9 +376,56 @@ void print_faults(Game& game) {
 
 }  // namespace
 
+#ifdef __ANDROID__
+namespace {
+
+struct VirtualPadEvent {
+    bool is_axis;
+    int code;
+    int value;
+};
+
+std::mutex g_virtual_pad_mutex;
+std::vector<VirtualPadEvent> g_virtual_pad_queue;
+
+// @orig none: the Android port tells its activity whether the touch overlay shows
+void notify_android_ui_state(bool in_play, bool physical_pad) {
+    JNIEnv* env = static_cast<JNIEnv*>(SDL_AndroidGetJNIEnv());
+    jobject activity = static_cast<jobject>(SDL_AndroidGetActivity());
+    if (!env || !activity) return;
+    jclass cls = env->GetObjectClass(activity);
+    if (cls) {
+        jmethodID mid = env->GetMethodID(cls, "onGameUiStateChanged", "(ZZ)V");
+        if (mid) {
+            env->CallVoidMethod(activity, mid, in_play ? JNI_TRUE : JNI_FALSE,
+                                physical_pad ? JNI_TRUE : JNI_FALSE);
+        }
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        env->DeleteLocalRef(cls);
+    }
+    env->DeleteLocalRef(activity);
+}
+
+}  // namespace
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_crusader_noremorse_CrusaderActivity_nativePadButton(JNIEnv*, jclass, jint button, jboolean pressed) {
+    const std::lock_guard<std::mutex> lock(g_virtual_pad_mutex);
+    g_virtual_pad_queue.push_back({false, static_cast<int>(button), pressed ? 1 : 0});
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_crusader_noremorse_CrusaderActivity_nativePadAxis(JNIEnv*, jclass, jint axis, jint value) {
+    const std::lock_guard<std::mutex> lock(g_virtual_pad_mutex);
+    g_virtual_pad_queue.push_back({true, static_cast<int>(axis), static_cast<int>(value)});
+}
+#endif
+
 // @orig none: command line and SDL start-up of the port
 int main(int argc, char** argv) {
+#ifndef __ANDROID__
     SDL_SetMainReady();
+#endif
     // The file this program runs from, before anything renames it (an update).
     const std::filesystem::path exe = current_executable();
     std::string port_version = CRUSADER_VERSION;  // --port-version
@@ -387,12 +444,17 @@ int main(int argc, char** argv) {
     bool laurie = false;
     double gamma = 1.0;
     std::int32_t scroll_x = 0, scroll_y = 0;
-    bool laser = false, laser_green = false;
+    bool laser = false, laser_red = false, laser_green = false, laser_blue = false;
+    bool christmas = false;
     int turn = 0;
+    int fire_hold = 0;  // --fire-hold N: the fire key held for the first N frames, then released
     std::string load_file;
     bool walk = false, fire = false, menu = false, menu_load = false, menu_credits = false, menu_options = false, menu_gamepad = false, menu_display = false,
          menu_new = false, menu_no_limit = false, menu_news = false;
     bool offline = false, online_ask = false;
+#ifdef __ANDROID__
+    offline = true;
+#endif
     std::filesystem::path online_from;  // --online-from DIR: release.json and news.json, not the network
     std::string png, wav, movie;
     std::filesystem::path save_to;  // --save-to FILE: the state after the frames, saved there
@@ -428,8 +490,12 @@ int main(int argc, char** argv) {
         }
         else if (std::strcmp(argv[i], "--walk") == 0) walk = true;
         else if (std::strcmp(argv[i], "--fire") == 0) fire = true;
+        else if (std::strcmp(argv[i], "--fire-hold") == 0 && i + 1 < argc) fire_hold = std::stoi(argv[++i]);
         else if (std::strcmp(argv[i], "--laser") == 0) laser = true;
+        else if (std::strcmp(argv[i], "--laser-red") == 0) laser = laser_red = true;
         else if (std::strcmp(argv[i], "--laser-green") == 0) laser = laser_green = true;
+        else if (std::strcmp(argv[i], "--laser-blue") == 0) laser = laser_blue = true;
+        else if (std::strcmp(argv[i], "--christmas") == 0) christmas = true;
         else if (std::strcmp(argv[i], "--turn") == 0 && i + 1 < argc) turn = std::stoi(argv[++i]);
         else if (std::strcmp(argv[i], "--load") == 0 && i + 1 < argc) load_file = argv[++i], save_given = true;
         else if (std::strcmp(argv[i], "--lighting") == 0) lighting = true;
@@ -470,6 +536,16 @@ int main(int argc, char** argv) {
     try {
         // The data folder holds an install of the game, or an ISO of the CD
         // that is extracted into it on the first launch.
+#ifdef __ANDROID__
+        auto_save_names = true;
+        EnhancementsScreen::set_widescreen_option(true);
+        if (const std::filesystem::path base = data.parent_path(); !base.empty()) {
+            if (chdir(base.c_str()) != 0) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "chdir(%s) failed", base.c_str());
+            }
+        }
+#endif
+
         prepare_game_data(data, iso);
         if (!std::filesystem::exists(data / "STATIC")) {
             throw std::runtime_error("no game data in '" + data.string() +
@@ -576,7 +652,9 @@ int main(int argc, char** argv) {
 #else
             const bool known = localtime_r(&now, &date) != nullptr;
 #endif
-            game.set_christmas(known && is_christmas(date));
+            const bool december = christmas || (known && is_christmas(date));
+            game.set_christmas(december);
+            EnhancementsScreen::set_christmas_option(december);
         }
         if (start_map > 0) game.set_start(start_map, static_cast<std::uint16_t>(start_egg));
         if (laurie) game.enable_cheats();
@@ -589,7 +667,9 @@ int main(int argc, char** argv) {
         else if (!load_file.empty()) game.load_save_file(load_file);
         else game.load_save(save);
         if (laser) game.config().laser_sight = true;
+        if (laser_red) game.config().laser_colour = 0;
         if (laser_green) game.config().laser_colour = 1;
+        if (laser_blue) game.config().laser_colour = 2;
         if (original_view) game.toggle_original_view();
         if (!movie.empty()) game.play_movie(movie, movie_kind);
         Surface8 screen(png_width, png_height);
@@ -608,11 +688,19 @@ int main(int argc, char** argv) {
                     game.key(0x39, false, true, 0, ' ');
                     game.key(0x39, false, false, 0);
                 }
+                // --fire-hold: space held for the first N frames.
+                if (fire_hold > 0 && i == 0) game.key(0x39, false, true, 0, ' ');
+                if (fire_hold > 0 && i == fire_hold) game.key(0x39, false, false, 0);
                 // --turn: an arrow held for the last |N| frames.
                 if (turn != 0 && i == frames - std::abs(turn)) game.key(turn > 0 ? 0x4D : 0x4B, true, true, 0);
                 game.update(kFrameUs);
-                // The lighting's smoke starts from what each frame shows, as in play.
-                if (lighting) game.render(screen, &stats);
+                // The lighting's smoke starts from what each frame shows, and
+                // each frame is lit, as in play.
+                if (lighting) {
+                    game.render(screen, &stats);
+                    std::vector<std::uint32_t> lit_now;
+                    game.render_lit(screen, lit_now);
+                }
             }
             if (!wav.empty()) write_wav(wav, game.captured_sound(), AsylumMixer::kMixRate);
             if (!save_to.empty()) {
@@ -691,7 +779,9 @@ int main(int argc, char** argv) {
             }
             std::vector<std::uint32_t> lit;
             const bool lit_frame = game.render_lit(screen, lit);
-            if (game.render_laser(screen, lit, lit_frame) || lit_frame) {
+            bool argb_frame = game.render_laser(screen, lit, lit_frame) || lit_frame;
+            argb_frame = game.render_christmas(screen, lit, argb_frame) || argb_frame;
+            if (argb_frame) {
                 std::vector<std::uint8_t> rgb(lit.size() * 3);
                 for (std::size_t i = 0; i < lit.size(); ++i) {
                     rgb[i * 3] = static_cast<std::uint8_t>(lit[i] >> 16);
@@ -714,6 +804,9 @@ int main(int argc, char** argv) {
         game.set_config_file(data / "CRUSADER.CFG");
         // The window mode the player last chose with Alt+Enter (issue #40).
         if (game.config().fullscreen) fullscreen = true;
+#ifdef __ANDROID__
+        SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+#endif
         SdlPresenter presenter(kWindowTitle, Game::kScreenWidth, Game::kScreenHeight, 2, fullscreen);
         presenter.set_gamma(gamma);
         install_real_shift();  // Windows: Shift + keypad with Num Lock on (issue #14)
@@ -726,6 +819,18 @@ int main(int argc, char** argv) {
         // shape and a wider window shows more of the surroundings.
         std::vector<std::uint32_t> lit;  // the lit frame (GameConfig::lighting)
         auto fit_screen = [&]() {
+#ifdef __ANDROID__
+            if (!classic && game.config().widescreen_16_9) {
+                constexpr int kWideW = 854;  // 480 * 16 / 9, even for exact ui_x_ = 107
+                constexpr int kWideH = Game::kScreenHeight;
+                game.set_view_zoom_limit(100);
+                if (screen.width != kWideW || screen.height != kWideH) {
+                    screen = Surface8(kWideW, kWideH);
+                    presenter.resize(kWideW, kWideH);
+                }
+                return;
+            }
+#endif
             int w = 0, h = 0;
             presenter.output_size(&w, &h);
             if (classic || !game.config().native_resolution) w = Game::kScreenWidth, h = Game::kScreenHeight;
@@ -771,12 +876,25 @@ int main(int argc, char** argv) {
         PerfOverlay overlay;
         PerfOverlay::Frame frame_times;
         const auto ms = [freq](std::uint64_t from, std::uint64_t to) { return 1000.0 * double(to - from) / freq; };
+#ifdef __ANDROID__
+        bool ui_state_sent = false;
+        bool last_in_play = false;
+        bool last_physical_pad = false;
+        bool vpad_aim_was_active = false;
+        int vpad_right_x = 0, vpad_right_y = 0;
+#endif
         bool running = true;
         while (running) {
             SDL_Event ev;
             while (SDL_PollEvent(&ev)) {
                 remap.set_play(game.mouse_in_play());
-                if (ev.type == SDL_QUIT) running = false;
+                if (ev.type == SDL_QUIT || ev.type == SDL_APP_TERMINATING) running = false;
+#ifdef __ANDROID__
+                if ((ev.type == SDL_KEYDOWN || ev.type == SDL_KEYUP) && ev.key.keysym.scancode == SDL_SCANCODE_AC_BACK) {
+                    if (!ev.key.repeat) game.key(0x01, false, ev.type == SDL_KEYDOWN, 0, 0x1B);
+                    continue;
+                }
+#endif
                 if (gamepad.feed(ev)) {
                     if (gamepad.quit_requested()) running = false;
                     continue;
@@ -846,6 +964,42 @@ int main(int argc, char** argv) {
             last = now;
             fps = fps * 0.95 + (seconds > 0 ? 0.05 / seconds : 0);
 
+#ifdef __ANDROID__
+            {
+                std::vector<VirtualPadEvent> vpad;
+                {
+                    const std::lock_guard<std::mutex> lock(g_virtual_pad_mutex);
+                    vpad.swap(g_virtual_pad_queue);
+                }
+                for (const VirtualPadEvent& ve : vpad) {
+                    if (ve.is_axis) {
+                        if (ve.code == SDL_CONTROLLER_AXIS_RIGHTX) vpad_right_x = ve.value;
+                        else if (ve.code == SDL_CONTROLLER_AXIS_RIGHTY) vpad_right_y = ve.value;
+                        gamepad.inject_axis(ve.code, ve.value);
+                    } else {
+                        gamepad.inject_button(ve.code, ve.value != 0);
+                    }
+                }
+                // Ready the weapon on the rising edge of the virtual aim stick even if
+                // Directional Aim is turned off (when Directional Aim is on, draw_on_aim handles it).
+                const bool vpad_aim_now = (vpad_right_x != 0 || vpad_right_y != 0);
+                if (vpad_aim_now && !vpad_aim_was_active && game.mouse_in_play() && !game.weapon_out() &&
+                    game.config().draw_on_aim && !game.config().directional_aim) {
+                    game.key(0x39, false, true, 0, ' ');
+                    game.key(0x39, false, false, 0);
+                }
+                vpad_aim_was_active = vpad_aim_now;
+
+                const bool cur_in_play = game.mouse_in_play();
+                const bool cur_physical_pad = gamepad.connected();
+                if (!ui_state_sent || cur_in_play != last_in_play || cur_physical_pad != last_physical_pad) {
+                    ui_state_sent = true;
+                    last_in_play = cur_in_play;
+                    last_physical_pad = cur_physical_pad;
+                    notify_android_ui_state(cur_in_play, cur_physical_pad);
+                }
+            }
+#endif
             // The controller: A/B confirm/cancel in menus, its stick moves the mouse.
             gamepad.update(SDL_GetTicks());  // the sticks, now that both axes of each are in
             gamepad.set_menu(!game.mouse_in_play());
@@ -894,7 +1048,9 @@ int main(int argc, char** argv) {
             const std::uint64_t t_light = SDL_GetPerformanceCounter();
             const bool lit_frame = game.render_lit(screen, lit);
             // Port addition: the laser sight, in true colour over either.
-            const bool argb_frame = game.render_laser(screen, lit, lit_frame) || lit_frame;
+            bool argb_frame = game.render_laser(screen, lit, lit_frame) || lit_frame;
+            // Port addition: the Christmas fireworks, in true colour over either.
+            argb_frame = game.render_christmas(screen, lit, argb_frame) || argb_frame;
             const std::uint64_t t_present = SDL_GetPerformanceCounter();
             if (argb_frame) presenter.present_argb(lit.data(), screen.width, screen.height);
             else presenter.present(screen, game.palette());

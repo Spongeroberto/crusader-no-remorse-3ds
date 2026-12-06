@@ -138,7 +138,8 @@ public:
         // Port addition: the load and save screens' save slots (LoadScreen,
         // fewer for small screens).
         int save_slots = LoadScreen::kSaveSlots;
-        // Port addition: the Christmas hat on the background.
+        // Port addition: the Christmas hat on the background, while the
+        // Christmas mode's option is on (GameConfig::christmas).
         bool christmas_hat = false;
         // Port addition: false leaves the "quit" button out.
         bool quit_shown = true;

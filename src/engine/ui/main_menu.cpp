@@ -195,7 +195,7 @@ void MainMenu::draw(Surface8& screen) const {
             s->frames()[0].draw(screen, kBackgroundCorners[q].x, kBackgroundCorners[q].y);
         }
     }
-    if (res_.christmas_hat) draw_christmas_hat(screen, false);
+    if (res_.christmas_hat && (!res_.config || res_.config->christmas)) draw_christmas_hat(screen, false);
     for (int i = 0; i < kButtons; ++i) {
         if (i == kQuit && !res_.quit_shown) continue;
         const Shape* s = gumps_->get(static_cast<std::uint16_t>(kFirstButton + i));

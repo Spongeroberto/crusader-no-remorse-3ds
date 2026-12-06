@@ -42,6 +42,9 @@
 #include "core/weapon_overlay.hpp"
 #include "engine/world/barrel_leaks.hpp"
 #include "engine/world/glass_debris.hpp"
+#include "engine/world/scenery_debris.hpp"
+#include "engine/world/christmas_rockets.hpp"
+#include "engine/world/christmas_trees.hpp"
 #include "engine/world/laser_sight.hpp"
 #include "engine/world/casings.hpp"
 #include "engine/world/damage_marks.hpp"
@@ -209,7 +212,7 @@ public:
 
     // Port addition (F3 by default, a before / after): the game drawn as the original
     // draws it, the picture's enhancements (smooth scaling, 3D lighting,
-    // laser sight, impact and blood marks, casings, glass debris) hidden but
+    // laser sight, impact and blood marks, casings, glass and scenery debris) hidden but
     // kept switched on and running, so that F3 again shows them as they
     // are. Not saved; the settings (GameConfig) are not changed. The view's
     // size (native resolution, zoom), the camera and the gameplay
@@ -279,12 +282,28 @@ public:
     // `lit` is false). False when there is nothing to add: show the picture
     // as it was.
     bool render_laser(const Surface8& screen, std::vector<std::uint32_t>& argb, bool lit);
+    // Port addition (the Christmas mode, christmas_rockets.hpp): adds the
+    // fireworks' sparks to `argb` as render_laser adds its beam (`argb` made
+    // from `screen` first when `ready` is false). False when there is none.
+    bool render_christmas(const Surface8& screen, std::vector<std::uint32_t>& argb, bool ready);
     // The GPU that shades the lighting (null: the processor). Kept by the caller.
     void set_lighting_gpu(LightingGpu* gpu);
     // The 3D lighting (null until first switched on), for the tests.
     const WorldLighting* lighting() const { return lighting_.get(); }
+    // Port addition (smoke): the muzzle of the player's weapon as the last
+    // render drew it (WPNOVLAY.DAT), on the screen (view pixels) and in the
+    // world (usecode units); none when no weapon is drawn.
+    struct GunTip {
+        int sx, sy;
+        World::Point at;
+    };
+    const std::optional<GunTip>& gun_tip() const { return gun_tip_; }
     const BarrelLeaks& barrel_leaks() const { return barrel_leaks_; }
     const GlassDebris& glass_debris() const { return glass_debris_; }
+    const SceneryDebris& scenery_debris() const { return scenery_debris_; }
+    DamageMarks& damage_marks() { return damage_marks_; }
+    const ChristmasRockets& christmas_rockets() const { return christmas_rockets_; }
+    const ChristmasTrees& christmas_trees() const { return christmas_trees_; }
     // Where the 640 x 480 area starts in the last rendered screen; the mouse
     // coordinates the game takes are relative to it.
     int ui_x() const { return ui_x_; }
@@ -474,6 +493,13 @@ public:
     // program from the clock: the main menu's Silencer wears a Christmas hat
     // until Ctrl+M turns the Christmas mode off (christmas_hat.hpp).
     void set_christmas(bool on) { christmas_ = on; }
+    // The Christmas mode is on: the date (set_christmas), the option on
+    // (GameConfig::christmas, the enhancements window's CHRISTMAS MODE) and
+    // not turned off by Ctrl+M. The rockets are then Christmas baubles
+    // (christmas_rockets.hpp).
+    bool christmas_on() const {
+        return christmas_ && config_.christmas && (!audio_ || audio_->music.christmas_allowed());
+    }
     // Port addition (core/news.hpp, engine/ui/news_screen.hpp, GitHub issue
     // #36): the game may go online. `fetch` gets the body at a URL
     // (http_get), on a thread of the game's unless `synchronous` (tools);
@@ -606,11 +632,17 @@ private:
     Casings casings_;           // port addition (GameConfig::casings)
     BarrelLeaks barrel_leaks_;  // port addition (GameConfig::barrel_leaks)
     GlassDebris glass_debris_;  // port addition (GameConfig::glass_debris)
+    SceneryDebris scenery_debris_;  // port addition (GameConfig::scenery_debris)
     LaserSight laser_sight_;    // port addition (GameConfig::laser_sight)
+    ChristmasRockets christmas_rockets_;  // port addition (christmas_on)
+    ChristmasTrees christmas_trees_;      // port addition (christmas_on)
+    std::uint32_t christmas_tick_ = 0;    // the kernel's tick christmas_rockets_ last advanced to
     // The view's picture before the status bar, windows and cursor, while the
     // laser sight shows: the beam goes under them.
     std::vector<std::uint8_t> laser_world_layer_;
     std::uint32_t fire_smoke_tick_ = 0;  // the fires' smoke is made up to this tick
+    std::optional<GunTip> gun_tip_;      // port addition (smoke), gun_tip()
+    std::optional<GunTip> drawn_gun_tip(const ShapeFrame& weapon, int x, int y) const;
     // Port addition (GameConfig::lighting), made when first switched on.
     std::unique_ptr<WorldLighting> lighting_;
     LightingGpu* lighting_gpu_ = nullptr;

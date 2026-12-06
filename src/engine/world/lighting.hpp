@@ -45,6 +45,10 @@
 
 namespace crusader {
 
+// A liquid's surface (the acid pools, their strips and edges, the puddles):
+// it glows (the lighting) and swallows the debris (debris_physics.hpp).
+bool is_liquid(std::uint16_t shape);
+
 struct Vec3 {
     float x = 0, y = 0, z = 0;
 };
@@ -106,6 +110,8 @@ struct LightingQualityParams {
     // GPU: the shadows found at one pixel of each 2 x 2 block, then spread to
     // the others of the same surface (the lighting itself stays per pixel).
     bool half_res_shadows = false;
+    // Faster trig approximation for liquid glow instead of 3D value noise (liquid_glow).
+    bool simple_liquid_glow = false;
 };
 LightingQualityParams lighting_quality_params(LightingQuality quality);
 
@@ -127,6 +133,10 @@ struct LightingOptions {
     bool player_lamp = true;     // the Silencer's lamp (item 1): a beam in front of him
     bool smoke = true;           // explosions and shots leave smoke, broken electric things smoulder
     bool liquids = true;         // liquids glow green and steam (the steam with smoke)
+    // Port addition (christmas_rockets.hpp): the rockets in flight are
+    // Christmas baubles, without exhaust light nor trail of smoke, and the
+    // energy shots candy canes, without glow nor trail.
+    bool christmas_rockets = false;
     LightingQuality quality = LightingQuality::kMedium;
     bool show_normals = false;
     // Turned camera (reproject).
@@ -137,11 +147,13 @@ struct LightingOptions {
 
 // A puff of smoke: a ball of noise that drifts, rises, grows and thins out.
 struct SmokePuff {
-    // Explosion: a dark cloud. Muzzle: a wisp blown out of the barrel along
-    // the shot. Impact: dust where a shot hits something. Trail: behind a
-    // bright shot in flight. Fire: the dark smoke of a burning pool of fuel
-    // (barrel_leaks.hpp), hot at its foot.
-    enum Kind : std::uint8_t { kExplosion, kMuzzle, kImpact, kTrail, kFire };
+    // Explosion: a dark cloud. Barrel: the thin thread rising straight up
+    // from the muzzle of a firearm hot from a burst. Impact: dust where a
+    // shot hits something. Trail: behind a bright shot in flight. Fire: the
+    // dark smoke of a burning pool of fuel (barrel_leaks.hpp), hot at its
+    // foot. Smoulder: the grey wisp of a piece of debris that burnt out
+    // (scenery_debris.hpp).
+    enum Kind : std::uint8_t { kExplosion, kBarrel, kImpact, kTrail, kFire, kSmoulder };
     Vec3 pos;                 // centre at birth, lighting space
     Vec3 drift;               // lighting-space units a second at birth, slowed by `drag`
     float drag = 0;           // per second (0: the drift keeps up)
@@ -274,10 +286,12 @@ public:
     bool shade(const World& world, const Surface8& screen, const Palette& palette, const LightingOptions& opt,
                std::vector<PointLight> extra, std::uint32_t* argb);
 
-    // A puff of smoke of `kind` centred at `at` (lighting space), now;
-    // `dir` is the shot's direction for a muzzle wisp.
-    void add_puff(const Vec3& at, SmokePuff::Kind kind, float scale = 1, Vec3 dir = {});
-    void clear_smoke() { puffs_.clear(); }
+    // A puff of smoke of `kind` centred at `at` (lighting space), now.
+    void add_puff(const Vec3& at, SmokePuff::Kind kind, float scale = 1);
+    void clear_smoke() {
+        puffs_.clear();
+        barrels_.clear();
+    }
     // Pixels drawn over the captured world that glow as they are, as flashes
     // do (screen index, the colour drawn there): those still showing that
     // colour (flames, barrel_leaks.hpp).
@@ -287,9 +301,20 @@ public:
     // (usecode units) towards `dir` (0..15) at game tick `ticks`: firearms
     // and the grenade launcher light a short flash there (World hooks
     // shot_fired). Energy weapons and rockets need none: their shot glows.
+    // A firearm's barrel also heats up: after a burst, it smokes.
     void shot_fired(ObjId shooter, std::int32_t x, std::int32_t y, std::int32_t z, int dir, int fire_type,
                     std::uint32_t ticks);
     std::size_t muzzle_flash_count() const { return flashes_.size(); }
+    // How hot the barrel of `shooter` is at game tick `ticks`, in shots
+    // (0: cold); it smokes from kBarrelSmokeFrom, once the shooter has
+    // stopped firing.
+    float barrel_heat(ObjId shooter, std::uint32_t ticks) const;
+    // The muzzles of the weapons drawn this frame, by shooter (usecode
+    // units), before capture: a hot barrel smokes from there only, so never
+    // from a weapon not drawn (the NPCs' are part of their frames: theirs
+    // never smoke).
+    void set_gun_tips(std::vector<std::pair<ObjId, World::Point>> tips) { gun_tips_ = std::move(tips); }
+    static constexpr float kBarrelSmokeFrom = 10;
     std::size_t puff_count() const { return puffs_.size(); }
     // The smoke of the last shade (steam, smouldering, puffs), far to near.
     const std::vector<PuffState>& puffs_shown() const { return puff_now_; }
@@ -341,7 +366,7 @@ private:
     void steam(std::vector<PuffState>& out) const;
     void smoulder(std::vector<PuffState>& out) const;
     std::optional<std::pair<float, float>> hole(std::uint16_t shape, std::uint32_t frame, std::uint32_t whole) const;
-    void spawn_smoke();
+    void spawn_smoke(const World& world);
     bool on_surface(const Vec3& p) const;
     void puff_states(std::vector<PuffState>& out) const;
     bool occluded(const Vec3& p, const Vec3& n, ObjId self, std::size_t light, bool sprite_cut,
@@ -382,6 +407,7 @@ private:
     std::vector<DrawItem> around_;        // the items just off screen (their lights only)
     int view_left_ = 0, view_top_ = 0, width_ = 0, height_ = 0;
     std::uint32_t ticks_ = 0;
+    bool christmas_rockets_ = false;      // LightingOptions::christmas_rockets of the capture
     std::vector<std::uint8_t> world_;     // the world picture
     std::vector<std::int32_t> owner_;     // index in list_, -1 none
     std::vector<std::uint8_t> actor_;     // per list_ item: a character (billboard)
@@ -427,7 +453,15 @@ private:
     std::unordered_map<ObjId, std::uint16_t> sprites_seen_;  // sprite item -> shape
     // A leak's hole by shape << 16 | frame << 8 | whole frame (hole()).
     mutable std::unordered_map<std::uint32_t, std::optional<std::pair<float, float>>> holes_;
-    std::unordered_map<ObjId, Vec3> shot_start_;  // projectile -> where it was first seen
+    // The firearms that fired lately, by shooter: their barrel's heat (in
+    // shots, at game tick `at`) and the tick of their last thread puff.
+    struct HotBarrel {
+        float heat = 0;
+        std::uint32_t at = 0;
+        std::uint32_t puffed = 0;
+    };
+    std::unordered_map<ObjId, HotBarrel> barrels_;
+    std::vector<std::pair<ObjId, World::Point>> gun_tips_;  // set_gun_tips
     std::uint32_t puff_serial_ = 0;
 
     // Muzzle flashes: light for `life` ticks from `born`, fading.
@@ -464,7 +498,8 @@ float smoke_noise(const Vec3& p, float seed, float t, float feature, int octaves
 
 // How much a liquid glows (about 0.3..1.3) at lighting-space point p at time
 // t (seconds), shared with the shaders: slow patches that drift and breathe.
-float liquid_glow(const Vec3& p, float t);
+// With `simple`, a cheaper trig formula (LightingQuality::kLow).
+float liquid_glow(const Vec3& p, float t, bool simple = false);
 
 // How much the liquid lights `ids` (all of `lights` when null) lower the
 // ambient light at lighting-space point p: the factor (kLiquidDim..1) on it.

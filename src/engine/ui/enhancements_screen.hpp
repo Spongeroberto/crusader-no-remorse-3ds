@@ -29,7 +29,10 @@
 //   that catches fire when they blow up and burns whoever stands in it
 //   (barrel_leaks.hpp), and "eclats de verre" (GameConfig::glass_debris): a
 //   glass wall's debris fly the way the shot that broke it went, and blasts
-//   blow them away (glass_debris.hpp);
+//   blow them away (glass_debris.hpp), and "debris de decor"
+//   (GameConfig::scenery_debris): the scenery that breaks bursts into pieces
+//   of what it was made of and held, which blasts blow about
+//   (scenery_debris.hpp);
 // - "jeu": "sauvegarde auto" (GameConfig::autosave): the game saves itself at
 //   the key moments of a mission, "correctifs original"
 //   (GameConfig::fix_original_bugs): bugs of the original game's scripts are
@@ -37,7 +40,9 @@
 //   language of the port's texts, auto (the data's), then the others offered
 //   (language.hpp), in turn, and "nouveautes en ligne" (GameConfig::
 //   check_updates): the update notice and news of the main menu
-//   (news_screen.hpp);
+//   (news_screen.hpp), and "mode noel" (GameConfig::christmas): the
+//   Christmas mode of 24 to 31 December (christmas_hat.hpp), offered only
+//   then (set_christmas_option);
 // - "no regret": the Crusader: No Regret moves (GitHub issue #25), offered
 //   only when the player's No Regret data is found (core/no_regret.hpp): the
 //   front roll and the crouched steps (GameConfig::front_roll and
@@ -93,9 +98,9 @@ public:
         // Display.
         Native, Zoom, Smooth, Follow, Lighting, LightingQuality, Smoke, Flashlight, CeilingLights, Ambient,
         // Effects.
-        Impact, Blood, Casings, BarrelLeaks, GlassDebris, LaserSight, LaserColour,
+        Impact, Blood, Casings, BarrelLeaks, GlassDebris, SceneryDebris, LaserSight, LaserColour,
         // Game.
-        Autosave, FixBugs, Language, Online,
+        Autosave, FixBugs, Language, Online, Christmas,
         // Cheats.
         RemainsLoot,
         // No Regret (only offered when No Regret's data is found).
@@ -141,6 +146,13 @@ public:
     const GamepadScreen* gamepad() const { return pad_.get(); }
     const KeyboardScreen* keyboard() const { return keys_.get(); }
     Rect row_rect(int row) const;
+    // Offers the third 16:9 (854 x 480) state on Native Resolution (Android).
+    static void set_widescreen_option(bool on);
+    static bool widescreen_option();
+    // Offers CHRISTMAS MODE on the GAME page: only from 24 to 31 December
+    // (is_christmas) or with --christmas, when it changes something.
+    static void set_christmas_option(bool on);
+    static bool christmas_option();
 
 private:
     void activate(int row);
@@ -157,6 +169,8 @@ private:
     std::unique_ptr<GamepadScreen> pad_;
     int keys_focus_ = 0;
     std::unique_ptr<KeyboardScreen> keys_;
+    static bool widescreen_option_;
+    static bool christmas_option_;
 };
 
 }  // namespace crusader

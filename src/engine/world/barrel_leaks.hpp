@@ -200,6 +200,20 @@ public:
         // The box of the cells of field_grid where the fuel lies (field_at
         // 1 or more), usecode units; wet_x1 < wet_x0 when none.
         double wet_x0 = 0, wet_y0 = 0, wet_x1 = -1, wet_y1 = -1;
+        std::uint32_t field_version = 0;  // build_field's count
+        // Port (3DS): field_noise at the corners of the last build's grid,
+        // 4 a corner, from (noise_x, noise_y), noise_w wide.
+        std::vector<float> corner_noise;
+        double noise_x = 0, noise_y = 0;
+        int noise_w = 0, noise_h = 0;
+        // Port (3DS): what draw_pool makes of the field at each pixel, the
+        // same as long as the field is (shade_of), worked out at its first
+        // draw: the pool's screen box from (shade_x, shade_y), in pixels of
+        // the map's picture (the view's place added), shade_w wide;
+        // kShadeUnknown where not yet. Of field_version shade_version.
+        mutable std::vector<std::uint8_t> shade;
+        mutable int shade_x = 0, shade_y = 0, shade_w = 0, shade_h = 0;
+        mutable std::uint32_t shade_version = 0;
     };
 
     // A burning drop thrown by an exploding barrel.
@@ -272,7 +286,7 @@ public:
     // Once per frame, before draw: the colours of the game palette, where
     // each patch of fire comes in the draw order of `list`, the view's corner.
     void prepare(const World& world, const Palette& game_palette, const std::vector<DrawItem>& list,
-                 int view_left, int view_top, int width, int height);
+                 int view_left, int view_top, int width, int height, bool half_resolution = false);
     // The fire drawn before every item of the list.
     void draw_first(Surface8& screen);
     // Over the item just drawn, `list[index]`: the pools on a floor, the
@@ -288,6 +302,9 @@ public:
     // Screen pixels (index, colour) of the fire drawn this frame: they glow
     // (WorldLighting::glow).
     const std::vector<std::pair<std::uint32_t, std::uint8_t>>& glowing() const { return glowing_; }
+    // Port (3DS): whether glowing() is wanted (the lighting is on); none
+    // kept while not.
+    void set_glow_wanted(bool wanted) { glow_wanted_ = wanted; }
     // Where the fires give off a puff of smoke (lighting space) after game
     // tick `since` up to the last advance.
     std::vector<Vec3> smoke_since(std::uint32_t since) const;
@@ -310,8 +327,14 @@ public:
     // How much fuel there is at (x, y) of pool `p`: 1 on its edge, more
     // inside (metaballs of its lobes, warped), with a ragged edge.
     static double field(const Pool& p, double x, double y);
+    static void field_noise(const Pool& p, double x, double y, float noise[4]);
+    static double field_warp(const Pool& p);
+    static double field_with(const Pool& p, double x, double y, double warp, const float noise[4]);
     // The same from the pool's grid (bilinear), once built.
     static double field_at(const Pool& p, double x, double y);
+    // What draw_pool makes of the field at (x, y), for Pool::shade: the
+    // kShade* bits (barrel_leaks.cpp).
+    static std::uint8_t shade_of(const Pool& p, double x, double y);
     // How strongly pool `p` burns at (x, y) at game tick `tick`: 0 where the
     // fire has not come or has gone out, up to 1.
     double fire_at(const Pool& p, double x, double y, std::uint32_t tick) const;
@@ -344,13 +367,24 @@ private:
     double reached(const Pool& p, double x, double y, std::uint32_t tick) const;
     // fire_at where the fire came `come` units past (x, y) (reached).
     double fire_from(const Pool& p, double x, double y, std::uint32_t tick, double come) const;
+    // Port (3DS): what fire_from and reached take of the tick, worked out
+    // once a frame for a pool (fire_now), and the two of them with it at
+    // (x, y), the cell found once: fire_from(reached), reached's in
+    // *come_out when given (else only worked out where it may burn).
+    struct FireNow {
+        double gone = 0, dying = 0;
+        float strength = 0;
+    };
+    FireNow fire_now(const Pool& p, std::uint32_t tick) const;
+    double fire_here(const Pool& p, const FireNow& now, double x, double y, double* come_out) const;
     bool opaque(const DrawItem& d, int sx, int sy) const;
     const std::vector<std::uint8_t>& mask_of(const ShapeFrame& f) const;
     void build_field(const World& world, Pool& p, std::uint32_t tick);
     void draw_pool(Surface8& screen, const DrawItem& d, const Pool& p);
     void mark_floor(const Surface8& screen, const DrawItem& d);
     void draw_barrel(Surface8& screen, const DrawItem& d, const Barrel& b);
-    void draw_patch(Surface8& screen, const Pool& p, std::pair<int, int> patch);
+    void draw_patches(Surface8& screen, const Pool& p, const std::vector<std::pair<int, int>>& patches);
+    void draw_fires(Surface8& screen, const std::vector<std::pair<std::size_t, std::size_t>>& fires);
     void draw_wall_fire(Surface8& screen, const DrawItem& d, const WallFire& w);
     void draw_person(Surface8& screen, const DrawItem& d, const Burning& b);
     void draw_heating(Surface8& screen, const DrawItem& d, const Heating& h);
@@ -395,6 +429,7 @@ private:
     // The wall fires to draw after the item of the list at an index.
     std::unordered_map<std::size_t, std::vector<std::size_t>> walls_after_;
     std::vector<std::pair<std::uint32_t, std::uint8_t>> glowing_;
+    bool glow_wanted_ = true;
     // Per pixel, stamped with the frame: the fire already drawn (how hot, its
     // colour, still there if unchanged) and the flames' noise there for a
     // seed (the same for every patch, wall or body drawn there), side by side
@@ -404,6 +439,13 @@ private:
         float heat = 0, noise = 0;
         std::uint8_t colour = 0;
     };
+    // Port (3DS): the arrays below hold the screen's stored pixels only (a
+    // quarter of them at half resolution): pixel (px, py) at slot(px, py).
+    int stored_shift_ = 0, stored_width_ = 0;
+    std::size_t slot(int px, int py) const {
+        return static_cast<std::size_t>(py >> stored_shift_) * static_cast<std::size_t>(stored_width_) +
+               static_cast<std::size_t>(px >> stored_shift_);
+    }
     std::vector<Flame> flames_;
     // Per pixel, stamped with the frame: the floors at a pool's level and the
     // pools' own pixels (the colour drawn, still there if unchanged).
@@ -411,9 +453,25 @@ private:
     std::vector<std::uint32_t> floor_frame_, pool_frame_;
     std::vector<std::uint8_t> floor_colour_, pool_colour_;
     std::vector<Rect> mirror_areas_;  // the pools' screen boxes, raised by what they may mirror
+    // Port (3DS): the same, the overlaps merged: each screen row's spans
+    // [first, last) across, each column's down (sorted by their tops), so
+    // that a pixel in several is gone through once.
+    struct Span {
+        int first, last;
+    };
+    std::vector<std::vector<Span>> mirror_rows_, mirror_columns_;
+    std::vector<std::vector<Span>> mirror_column_areas_;  // each column's areas, unmerged (their tops)
     std::size_t reflected_ = 0;
     std::size_t walls_shown_ = 0;
     std::vector<float> column_;
+    // draw_patches' scratch: the patches of a pool, each one's box of the
+    // cells that burn (usecode units, then on the screen).
+    struct PatchBox {
+        double x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+        int left = 0, right = 0, top = 0, bottom = 0;
+    };
+    std::vector<std::pair<int, int>> group_;
+    std::vector<PatchBox> boxes_;
     mutable std::unordered_map<const ShapeFrame*, std::vector<std::uint8_t>> masks_;
 };
 

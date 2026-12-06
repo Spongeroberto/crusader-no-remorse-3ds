@@ -54,7 +54,8 @@ void check_config() {
                       // A fresh install's file: the enhancements it got, written.
                       "followplayer=true\r\ndirectionalmove=true\r\nviewzoom=2\r\nsmoothscaling=true\r\n"
                       "directionalaim=true\r\ntogglerun=true\r\nimpactmarks=true\r\nbloodmarks=true\r\n"
-                      "casings=true\r\nbarrelleaks=true\r\nglassdebris=true\r\nlighting=true\r\n"
+                      "casings=true\r\nbarrelleaks=true\r\nglassdebris=true\r\nscenerydebris=true\r\n"
+                      "lighting=true\r\n"
                       "flashlight=false\r\nremainsloot=true\r\nfixoriginalbugs=true\r\n",
           "config written over its lines, other keys kept");
 
@@ -120,6 +121,21 @@ void check_config() {
         check(smooth.text().find("smoothscaling=false") != std::string::npos &&
                   !GameConfig::parse(smooth.text()).smooth_scaling,
               "config smoothscaling off written");
+    }
+    // "widescreen169" (port addition, Android): off by default and not written,
+    // written when set, erased when cleared.
+    {
+        GameConfig wide = GameConfig::parse("irq=7\r\n");
+        check(!wide.widescreen_16_9 && wide.text().find("widescreen169") == std::string::npos,
+              "config widescreen169 default off, not written");
+        wide.widescreen_16_9 = true;
+        check(wide.text().find("widescreen169=true") != std::string::npos &&
+                  GameConfig::parse(wide.text()).widescreen_16_9,
+              "config widescreen169 on round trip");
+        wide.widescreen_16_9 = false;
+        check(wide.text().find("widescreen169") == std::string::npos &&
+                  !GameConfig::parse(wide.text()).widescreen_16_9,
+              "config widescreen169 off erased");
     }
     // "volumetricsmoke" (port addition): on by default, written only when off.
     {
@@ -242,12 +258,29 @@ void check_config() {
     GameConfig laser_off = GameConfig::parse(laser.text());
     laser_off.laser_sight = false;
     check(laser_off.text().find("lasersight") == std::string::npos, "config lasersight off erased");
-    // "lasercolor" (port addition): red by default, written only when green.
+    // "lasercolor" (port addition): red by default, written only when another
+    // colour is picked.
     check(laser.laser_colour == 0 && laser.text().find("lasercolor") == std::string::npos,
           "config lasercolor default red, not written");
     laser.laser_colour = 1;
     check(GameConfig::parse(laser.text()).laser_colour == 1 && laser.text().find("lasercolor=green") != std::string::npos,
           "config lasercolor green round trip");
+    laser.laser_colour = 2;
+    check(GameConfig::parse(laser.text()).laser_colour == 2 && laser.text().find("lasercolor=blue") != std::string::npos,
+          "config lasercolor blue round trip");
+    laser.laser_colour = 0;
+    check(GameConfig::parse(laser.text()).laser_colour == 0 && laser.text().find("lasercolor") == std::string::npos,
+          "config lasercolor red not written");
+    // "christmas" (port addition): the Christmas mode, on by default, written
+    // only when off.
+    check(laser.christmas && laser.text().find("christmas") == std::string::npos,
+          "config christmas default on, not written");
+    laser.christmas = false;
+    check(!GameConfig::parse(laser.text()).christmas && laser.text().find("christmas=false") != std::string::npos,
+          "config christmas off round trip");
+    laser.christmas = true;
+    check(GameConfig::parse(laser.text()).christmas && laser.text().find("christmas") == std::string::npos,
+          "config christmas on erased");
 
     // "remainsloot" (port addition, a cheat): on for a fresh install, off in a
     // file the port wrote without it, written either way.
@@ -268,7 +301,7 @@ void check_config() {
     for (const GameConfig& f : {GameConfig::parse("irq=7\r\ndma=1\r\n"), GameConfig::load("NO_SUCH.CFG")}) {
         check(f.follow_player && f.directional_move && f.directional_aim && f.smooth_scaling && f.toggle_run &&
                   f.impact_marks && f.blood_marks && !f.gore_mode && f.casings && f.barrel_leaks && f.glass_debris &&
-                  f.lighting && f.remains_loot && f.view_zoom_pct == 200 && f.fix_original_bugs && !f.flashlight,
+                  f.scenery_debris && f.lighting && f.remains_loot && f.view_zoom_pct == 200 && f.fix_original_bugs && !f.flashlight,
               "config fresh install defaults");
         check(f.language.empty() && f.check_updates == -1 && f.native_resolution && f.autosave,
               "config fresh install: AUTO language, the online question still asked");
