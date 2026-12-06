@@ -144,4 +144,4 @@ jobs:
           case "$version" in 0.*) prerelease="--prerelease" ;; esac
           gh release create "$GITHUB_REF_NAME" * --repo "$GITHUB_REPOSITORY" $prerelease \
             --title "Crusader 3DS $version" \
-            --notes "The installer makes the 3DS game from your own copy of Crusader: No Remorse and installs it over Wi-Fi with FBI. See [Nintendo 3DS](https://github.com/$GITHUB_REPOSITORY#nintendo-3ds) in the README. No game data is included."
+            --notes "The installer makes the 3DS game from your own copy of Crusader: No Remorse and installs it over Wi-Fi with FBI. See [Installing](https://github.com/$GITHUB_REPOSITORY#installing) in the README. No game data is included."
