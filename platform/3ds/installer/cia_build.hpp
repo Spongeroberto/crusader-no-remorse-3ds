@@ -21,6 +21,7 @@ namespace crusader::installer {
 // install folder. A GOG install has both, and only its CD image (GAME.GOG)
 // holds the version the port plays: the folder next to it holds part of the
 // game (no movies), patched to 1.21 (other scripts, maps and damage tables).
+// Steam and the EA App keep theirs in data/Game/GAME.BIN.
 struct GameSource {
     std::filesystem::path folder;  // with STATIC/ in it; empty when the CD image is used
     std::filesystem::path iso;     // a CD image (.iso, .bin/.cue, GAME.GOG); empty when none
