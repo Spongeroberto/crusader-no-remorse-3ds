@@ -1,2 +1,4 @@
 *.sh text eol=lf
 .githooks/* text eol=lf
+# The fork's own README: upstream merges keep it (needs once: git config merge.ours.driver true).
+README.md merge=ours

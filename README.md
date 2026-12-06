@@ -1,37 +1,29 @@
-# Crusader: No Remorse — DECOMP
+# Crusader: No Remorse — 3DS
 
-<img src="docs/images/cover.png" alt="Cover" width="300">
+*Crusader: No Remorse* (Origin, 1995) on the **Nintendo 3DS**: the original 3DS and 2DS as well as the New models. It is a port of [sebsebseb1982's reimplementation of the game's engine](https://github.com/sebsebseb1982/crusader-no-remorse-decomp).
 
-A C++20/SDL2 reimplementation of the *Crusader: No Remorse* (Origin, 1995) engine for Windows and Linux. The project is still a **work in progress**.
+<p>
+<img src="docs/images/3ds-play.png" alt="In play: the Silencer in a base on the top screen, his weapons and items on the touch screen" width="260">
+<img src="docs/images/3ds-cutscene.png" alt="The intro movie on the top screen, the controls on the touch screen" width="260">
+<img src="docs/images/3ds-menu.png" alt="The main menu on the top screen, the controls on the touch screen" width="260">
+</p>
 
-> **This is the Nintendo 3DS fork** of [crusader-no-remorse-decomp](https://github.com/sebsebseb1982/crusader-no-remorse-decomp). To play on a 3DS, see [Nintendo 3DS](#nintendo-3ds); report 3DS problems in [this fork's issues](https://github.com/Spongeroberto/crusader-no-remorse-3ds/issues). The rest of this page is the upstream project's, which makes the PC, Android and PortMaster versions: download those from its [releases](https://github.com/sebsebseb1982/crusader-no-remorse-decomp/releases) and report their bugs there.
+The game runs at about 30 fps on an original 3DS, with its sound, music and cutscenes. The world is on the top screen, and your weapons and items are on the touch screen, where a tap picks one. When you leave with HOME or POWER the game saves where you are, and it carries on from there the next time you start it.
 
-> **Sister project:** the sequel, *Crusader: No Regret*, is being ported on the same engine in [crusader-no-regret-decomp](https://github.com/sebsebseb1982/crusader-no-regret-decomp) (early work in progress).
+> **Beta.** The whole engine runs on the console, but nobody has played the game through from start to finish on a 3DS yet. Please report what you find (see [Reporting bugs](#reporting-bugs)).
 
-![Gameplay screenshot with the 3D lighting: glowing green liquid and its steam, the red glow of a laser barrier, the Silencer's flashlight](docs/images/screenshot1.png)
-![Gameplay screenshot with the 3D lighting: glowing green liquid and its steam, the red glow of a laser barrier, the Silencer's flashlight](docs/images/screenshot2.png)
+This repository contains **no game files**: you need your own copy of the game.
 
-The maintainer has played through the whole game with this port, from start to finish, and fixed every bug met along the way. Other playthroughs may still turn up some: please report them (see [Contribution](#contribution)).
-
-This repository contains **no game files**: you need your own copy of the original game. The following versions are currently supported:
-
-- The **French version 1.08** (dated 12 October 1995) — ISO SHA-256: `B370436F2BA380500E918262A83293FBB89600253CC3F4579895D45FDB63B802`
-- The **US version 1.23** (dated 13 February 1996) — ISO SHA-256: `C27D77D215253B8C1EF3C5B16CC33AFF63E759A843BBCD177A42F6A64DC063C7`
-- The **English version 1.01** (dated 14 September 1995), sold by GOG — ISO (`GAME.GOG`) SHA-256: `7C2FAA4140F5D7FDDD0F1E3191DED0D10FB3DCF8908BD8559866C253D7B6638B`
-- The **German version 1.07** (dated 11 October 1995) — BIN/CUE image, `.bin` SHA-256: `5AC277B47E9859AACCB4609389D70ACA76927A1988EC983D7AF5F115FE296081`. Its executable is the French 1.08 one translated; the game itself is not cut (same scripts, sprites and damage tables as the French version), only its pictures, voices, movies and texts are German.
-
-## Nintendo 3DS
-
-This fork also runs the game on the **Nintendo 3DS**, original or New, at about 30 fps on an original 3DS. The game's world is shown on the top screen and your weapons and items on the touch screen. When you leave with HOME or POWER the game saves where you are, and it carries on from there the next time you start it.
-
-### What you need
+## What you need
 
 - A 3DS with custom firmware, set up with [3ds.hacks.guide](https://3ds.hacks.guide/), which also installs FBI.
-- **`sd:/3ds/dspfirm.cdc`** for sound. Run [DSP1](https://github.com/zoogie/DSP1/releases) once on the console to create it. Many 3DS homebrew games need it, so it may already be there.
-- Your own copy of the game, in one of the versions listed above. With the GOG release, the installer reads its `GAME.GOG`.
+- **`sd:/3ds/dspfirm.cdc`** for sound. Run [DSP1](https://github.com/zoogie/DSP1/releases) once on the console to create it. Many 3DS homebrew games need it, so it may already be there. Without it the game runs silent and says so under the controls on the touch screen.
+- Your own copy of *Crusader: No Remorse*, in one of these versions:
+  - **English 1.01**, sold by GOG and Steam (its CD image `GAME.GOG`, or `GAME.BIN` on Steam)
+  - **US 1.23**, **French 1.08** or **German 1.07**, from the CD
 - A Windows or Linux computer on the same network as the 3DS. It can also be done without the network by copying a file to the SD card.
 
-### Installing
+## Installing
 
 1. Download the installer for your computer from the [releases](https://github.com/Spongeroberto/crusader-no-remorse-3ds/releases) (`crusader-3ds-installer-…-windows-x64.zip` or `…-linux-x64.tar.gz`), unpack it and start `crusader-3ds-installer`. On Linux it needs SDL2 (`libsdl2-2.0-0`), and zenity or kdialog for its *Browse…* buttons; most desktops have them.
 2. **Your copy of the game:** the installer finds GOG, GOG Galaxy, Heroic and Steam installs on its own. Otherwise click *Browse…* and pick the folder where the game is installed, or drop that folder or its CD image (`.iso`, `.bin`/`.cue`, `GAME.GOG`) on the window.
@@ -41,7 +33,7 @@ This fork also runs the game on the **Nintendo 3DS**, original or New, at about 
 
 Crusader 3DS then appears on the HOME Menu. Your saves and settings are kept in `sd:/3ds/crusader`. To update, install a newer CIA the same way: it replaces the old one and keeps your saves.
 
-### Controls
+## Controls
 
 | In play | |
 | --- | --- |
@@ -49,7 +41,7 @@ Crusader 3DS then appears on the HOME Menu. Your saves and settings are kept in 
 | R (hold) + Circle Pad | aim |
 | A | fire |
 | B | jump |
-| L | crouch |
+| L | kneel / stand |
 | X | select an object near you |
 | Y | use the item (or the selected object) |
 | D-pad ← / → | step aside; hold to roll |
@@ -58,146 +50,65 @@ Crusader 3DS then appears on the HOME Menu. Your saves and settings are kept in 
 | START | menu |
 | Touch screen | choose the weapon or item |
 
-In menus, the D-pad or Circle Pad moves, A confirms, B or START goes back, and X answers "yes".
+In menus, the D-pad or Circle Pad moves, A confirms, B or START goes back and X answers "yes". In the shop, Y switches between weapons and ammunition. The touch screen lists these controls whenever a menu is open.
 
-### Known limits
+## Known limits
 
-- The 3D lighting and the enhancements that need a mouse or keyboard are PC only.
+- The upstream PC version's 3D lighting, and its enhancements that need a mouse or keyboard, are not on the 3DS.
 - After a crash, or if the battery runs out, the game starts from its menu: load your last save.
+- The bottom line of the touch screen shows the frame timings, for testing.
 
-To build the 3DS version and the installer from source, see [platform/3ds/installer/CMakeLists.txt](platform/3ds/installer/CMakeLists.txt) and [platform/3ds/game/CMakeLists.txt](platform/3ds/game/CMakeLists.txt).
+## Reporting bugs
 
-## Recent improvements
+- If the problem only happens on the 3DS, or with the installer, report it in [this repository's issues](https://github.com/Spongeroberto/crusader-no-remorse-3ds/issues).
+- If it also happens in the PC version, report it [upstream](https://github.com/sebsebseb1982/crusader-no-remorse-decomp/issues).
 
-- **3D lighting** (Options, **+** (Enhancements), **Display**; off by default): the world is lit in true colour, with no new art. Lamps, screens, force fields and lasers light their surroundings in their own colour, the green liquids glow, explosions and shots flash, rockets carry a flickering light, and items cast shadows cut to their sprites' outlines. Explosions and shots leave volumetric smoke and the liquids steam. The Silencer carries a flashlight (**L**, or **LT** on the controller), and the ambient light sets how dark the scene gets where no lamp reaches. The lighting runs on the GPU (OpenGL 3.3 or ES 3.0), or on the processor without one; it only changes the picture, never how the game plays. See [enhancements.md](enhancements.md#7d-3d-lighting).
+## How the port works
 
-- **Level editor** (`crusader-no-remorse-editor`): edit the original maps or create new ones, with the game's own renderer: scenery, globs (prefab rooms), NPCs, and the eggs and item links that drive the scripts. It saves to a mod folder that the game plays with `--mod` (the original data is never modified). Press **F5** in the editor to test the level. See [docs/EDITEUR.md](docs/EDITEUR.md).
+The reimplementation of the game itself, its fixes and its enhancements are all upstream's work. This fork adds what the 3DS needs:
 
-- Added gamepad support with vibration.
-- Added an **Enhancements** menu to the Options menu, with:
-  - Gamepad remapping
-  - A camera that follows the player
-  - Directional movement: the controller's left stick walks the Silencer where it points, as an alternative to the original tank controls; while the right stick aims, it strafes relative to the aim
-  - Directional aiming: the right stick puts the crosshair where it points
-  - Native resolution: the view fills your screen (in whole-number pixel multiples, never stretched), showing more of the surroundings; the menus and cutscenes stay 640×480, centred
-  - Zoom: choose the pixel size of the native view (Auto, or ×1, ×1.5, ×2 to ×4 — ×1.5 suits screens like 1360×768); ×1 gives the finest picture and the widest view
-  - Smoothing: the picture is stretched to the window with bilinear filtering (soft pixels, like DOSBox's `output=opengl`) instead of sharp ones; it shows when the zoom is above ×1 or the 640×480 view fills a bigger window (`smoothscaling=true` in `CRUSADER.CFG`)
-  - Autosave: the game saves itself when you pick up a keycard, open a door with a keycard or a code, open a chest with a code, start a level, and after each cutscene of the mission (a floppy disk shows in the corner). It uses its own slot, separate from your saves; load it from the last row of the load screen or press **F6**
-  - No Regret moves (front roll, crouched steps): offered when your copy of *Crusader: No Regret* is found (see [No Regret moves](#no-regret-moves-front-roll-crouched-steps))
-- Fullscreen toggle: press **Alt+Enter** at any time to switch between windowed and fullscreen. The game starts the next time in the mode you left it in.
+- **Display:** the world is drawn in an 800×480 view and shown at half size on the 400×240 top screen, through the console's GPU ([display.md](docs/3ds/display.md), [gpu-sprites.md](docs/3ds/gpu-sprites.md)).
+- **Touch screen:** in play it shows the status and everything you carry, and a tap picks a weapon or item. In menus it shows the controls ([bottom-screen.md](docs/3ds/bottom-screen.md)).
+- **Memory:** an original 3DS gives a game about 64 MB, against 69 MB for the PC version. Graphics are read from the game files when they are needed, into a cache of fixed size, instead of all at start-up.
+- **Speed:** the console's processor runs at 268 MHz. The sprite drawing was rewritten, and only the map cells near the view are visited each frame. Sound, music and part of the display run on the second core ([baseline.md](docs/3ds/baseline.md) has the measurements, from 5.6 fps at the start to about 37 now).
+- **Controls** for the Circle Pad, the buttons and the touch screen, and **quick resume** on HOME or POWER ([quick-resume.md](docs/3ds/quick-resume.md)).
+- **The installer** ([platform/3ds/installer](platform/3ds/installer)), which builds the CIA from the player's own copy, so that the releases hold no game data.
 
-## No Regret moves (front roll, crouched steps)
+Changes that help every platform are offered upstream. The fork's `master` branch mirrors upstream, and the 3DS work lives on `3ds`, the default branch. For the PC version and its documentation, see [upstream's README](https://github.com/sebsebseb1982/crusader-no-remorse-decomp#readme).
 
-*Crusader: No Regret* gives the Silencer two moves No Remorse lacks: the **front roll** (a dive forward) and the **crouched steps** (small steps while kneeling). The No Remorse data has neither their animations nor their pictures, and this repository ships no game data, so **you need your own copy of No Regret** (CD, GOG or Steam) to use them. The port only reads three of its files (`STATIC/ANIM.DAT`, `STATIC/WPNOVLAY.DAT` and the Silencer's pictures in `STATIC/SHAPES.FLX`); No Remorse's own pictures stay as they are.
+## Building
 
-1. Put your No Regret data where the port looks for it, either:
-   - in a folder named `noregret` next to the executable: the No Regret install folder (the GOG folder, or the contents of the CD), or its CD image (`.iso`, `.bin`/`.cue`, `.img`, the GOG or Steam `GAME.GOG` / `GAME.BIN`);
-   - or give its path in `CRUSADER.CFG`, for example `noregret=C:\Games\Crusader No Regret` (an install folder or a CD image).
-2. Start the game: the **+** Enhancements menu (**Options**, **+**) now has a **No Regret** page. It only appears when the No Regret data is found.
-3. Switch on **Front roll** and/or **Crouched steps** (`frontroll`, `crouchedsteps` in `CRUSADER.CFG`).
-
-Keys (No Regret's):
-- **Ctrl + Up**: front roll. It ends kneeling; while running, it cuts the run at once. The jump stays on keypad **/** and **Tab**.
-- Kneeling, **Alt + Up / Down / Left / Right**: a crouched step forward, back, left or right (also the gray **Home**, **End**, **Del** and **PgDn**).
-- Controller: the **Front roll** action can be given a button in the controller screen; the step-aside actions do the crouched steps while kneeling.
-
-With a pistol, no weapon shows in the Silencer's hands during these moves (No Regret's data draws none for it).
-
-## Running the game
-
-### 1. Download
-
-Download the latest release from the [Releases](https://github.com/sebsebseb1982/crusader-no-remorse-decomp/releases) page:
-
-- Windows: `crusader-no-remorse-X.Y.Z-windows-x64.zip` (SDL2 is built into the executable)
-- Linux: `crusader-no-remorse-X.Y.Z-linux-x64.tar.gz` — requires SDL2: `sudo apt install libsdl2-2.0-0` (or your distribution's equivalent)
-- aarch64 handhelds (PortMaster: muOS, Knulli, ROCKNIX, ArkOS…): `crusader-no-remorse-X.Y.Z-portmaster-aarch64.zip` — see [`tools/portmaster/README.md`](tools/portmaster/README.md)
-- Android (arm64, Android 7.0+): `crusader-no-remorse-X.Y.Z-android-arm64.apk` — install it (allow installs from unknown sources), launch it once, then put the game data in `Android/data/org.crusader.noremorse/files/data/` on the device's storage
-
-Checksums are in `SHA256SUMS`.
-
-### 2. Provide the game data
-
-The archive contains the executable and an empty `data` folder with a `PUT_GAME_DATA_HERE.txt` note. Add the game data from your copy of a supported version (French 1.08, US 1.23, English 1.01 or German 1.07) in one of these ways:
-
-- **CD image:** Place the `.iso` file (or a `.bin` image with its `.cue` sheet) in `data/`, or pass its path to the game (for example, `./crusader-no-remorse game.iso`). The GOG release's `GAME.GOG` is such an image and works the same way, under its own name. On first launch, the game extracts the data to `data/` (about 550 MB; this takes a few seconds). You can delete the ISO afterward.
-- **Installed game or CD files:** Copy the **entire contents** of the installation folder or CD into `data/`:
-
-```
-crusader-no-remorse(.exe)
-data/
-├── CRUSADER.CFG        settings
-├── STATIC/             shapes, palettes, fonts, maps, tables  (SHAPES.FLX, FIXED.DAT, GLOB.FLX, TYPEFLAG.DAT, ANIM.DAT, GUMPS.FLX, FONTS.FLX, *.PAL, …)
-├── USECODE/            game scripts  (EUSECODE.FLX, UNKCOFF.DAT, UNKDS.DAT)
-├── SOUND/              sound effects and music  (SOUND.FLX, M01.AMF … M16C.AMF, MENU.AMF, CRED.AMF)
-├── FLICS/              cutscenes  (*.AVI and their subtitles *.TXT)
-└── SAVEGAME/           saved games (optional for a new game)
-```
-
-#### Digital versions (GOG, Steam, EA App / Origin)
-
-The digital releases are not a separate version: they ship one of the supported versions, but not always as loose files.
-
-- **GOG:** the installer unpacks the whole CD into the game folder, so the installed files work as they are, as does `GAME.GOG` (see above).
-- **Steam and EA App / Origin:** the install is the same as the retail one and does **not** contain all the CD files (`DATA\STATIC\CRED.DAT`, the `FLICS` cutscenes, and others). Copying that folder into `data/` therefore fails with `Cannot open DATA\STATIC\CRED.DAT`. Use the CD image shipped inside the install instead, `Crusader No Remorse\data\Game\GAME.BIN`, which is reported to be identical to the GOG `GAME.GOG` (issues [#3](https://github.com/sebsebseb1982/crusader-no-remorse-decomp/issues/3) and [#11](https://github.com/sebsebseb1982/crusader-no-remorse-decomp/issues/11)). The game recognises CD images by their extension (`.iso`, `.gog`, `.bin` or `.cue`), so copy it into `data/` as it is and launch the game as described in the CD image option above.
-
-The maintainer does not own the Steam or EA releases, so this has not been tested here. If it works (or fails) for you, please comment on those issues.
-
-### 3. Launch
-
-On Windows, run `run_no_remorse_in_dosbox.bat` from the repository root to start the original French 1.08 `CRUSADER.EXE` in DOSBox, with the matching CD image mounted as drive `E:`.
+**The 3DS game** needs [devkitPro](https://devkitpro.org/wiki/Getting_Started) with devkitARM, libctru and citro3d:
 
 ```sh
-./crusader-no-remorse data --new-game        # Windows: crusader-no-remorse.exe data --new-game
-./crusader-no-remorse data --save 1          # resumes SAVEGAME.1 from the data folder
-./crusader-no-remorse --version
-./crusader-no-remorse data --mod mods/my-level --map 3   # plays a level made with the editor
-./crusader-no-remorse-editor data --mod mods/my-level    # the level editor
-./crusader-no-remorse-editor data --generate 42 --levels 3   # Crusader: No Limit, three levels in mods/gen-42
-./crusader-no-remorse-editor data --regenerate mods/shared   # the levels of a shared NOLIMIT.JSON
+cmake -S platform/3ds/game -B build-3ds-game -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_TOOLCHAIN_FILE="$DEVKITPRO/cmake/3DS.cmake" \
+      -DCRUSADER_3DS_TOOLS=<folder with makerom and bannertool>
+cmake --build build-3ds-game --parallel
 ```
 
-### 4. Language
+This builds `crusader-3ds.3dsx`. With [makerom](https://github.com/3DSGuy/Project_CTR) and [bannertool](https://github.com/diasurgical/bannertool) in `CRUSADER_3DS_TOOLS`, it also gathers in `build-3ds-game/installer-files/` the files the installer uses. Add `-DCRUSADER_PERSONAL_DATA=<your game data folder>` to build a CIA with your game inside directly (`-DCRUSADER_3DS_MOVIES=OFF` leaves out the cutscenes).
 
-The `languages` folder next to the executable holds one folder per language (`en`, `fr`, `de`...). Each one has the texts the port prints itself (`port.txt`: its menus, and the texts the original keeps in its executable), and may hold translated game data files (pictures, fonts, subtitles, terminal texts) that replace the data's. By default (AUTO) the game follows the data's language. Another one can be picked in the game: **Options**, **+** (Enhancements), **Game**, **Language**.
-
-To translate the game, see [docs/TRANSLATING.md](docs/TRANSLATING.md).
-
-## Building from source
-
-Requirements: CMake 3.21 or later and a C++20 compiler (Visual Studio 2022, GCC 11+, or Clang 14+).
+**The installer** builds with the computer's own compiler, like the upstream PC version:
 
 ```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release     # Windows: -G "Visual Studio 17 2022" -A x64
-cmake --build build --config Release
-ctest --test-dir build -C Release --output-on-failure
+cmake -S platform/3ds/installer -B build-3ds-installer -DCMAKE_BUILD_TYPE=Release \
+      -DCRUSADER_INSTALLER_FILES_DIR="$PWD/build-3ds-game/installer-files"
+cmake --build build-3ds-installer --parallel --target crusader-3ds-installer
 ```
 
-If SDL2 is installed on your system, the build uses it (`libsdl2-dev` on Linux). Otherwise, SDL2 is downloaded and built automatically.
+`crusader-3ds-installer --game <folder> --out game.cia [--no-movies] [--send <3DS address>]` does the same without its window.
 
-The tests in `tests/` do not require game data. The end-to-end tests in `e2e/` use the original game data and are registered only when it is found (`-DCRUSADER_DATA_DIR=…`; defaults to `data/`). Tests that load saved games read them from `-DCRUSADER_TEST_SAVES_DIR=…` and are skipped if that directory is absent. `us_data_tests` runs when US game data is found (`-DCRUSADER_US_DATA_DIR=…`; defaults to `data_us/`), `de_data_tests` when German game data is found (`-DCRUSADER_DE_DATA_DIR=…`; defaults to `data_de/`).
+**Releases:** pushing a `3ds-vX.Y.Z` tag builds the installer for Windows and Linux and publishes it ([release-3ds.yml](.github/workflows/release-3ds.yml)).
 
-In addition to the game (`crusader-no-remorse`) and the level editor (`crusader-no-remorse-editor`), the build produces several tools: `shapeview` (shape viewer), `mapview` (map viewer), `ucsmoke` and `useprobe` (script execution), and `diffcheck` (comparison with the original).
-
-## Versioning
-
-Versions follow [SemVer](https://semver.org) and are calculated automatically from [Conventional Commits](https://www.conventionalcommits.org): `fix:` increments the patch version, `feat:` increments the minor version, and `BREAKING CHANGE` increments the major version (or the minor version before `1.0`). Every release is built and tested on Linux and Windows, and cross-compiled for PortMaster. See [`docs/RELEASING.md`](docs/RELEASING.md) for details.
-
-## Contribution
-
-Contributions are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md) for the full guide. For substantial changes, please open an issue first to discuss the proposed approach. When reporting a bug, include the game version, operating system, screenshot, savegame, steps to reproduce it, and any relevant error messages or logs.
-
-Pull requests should describe the change and its purpose, stay focused, and include tests where appropriate. Before submitting one, build the project and run the available tests:
+**Merging upstream:** this README is the fork's own. `.gitattributes` keeps it on upstream merges once the `ours` merge driver is enabled in your clone:
 
 ```sh
-cmake --build build --config Release
-ctest --test-dir build -C Release --output-on-failure
+git config merge.ours.driver true
 ```
 
-Tests that require the original game data will run only when the data is available and configured as described above.
+## License and credits
 
-## License and rights
+The engine is by sebsebseb1982 and its contributors; see the [upstream project](https://github.com/sebsebseb1982/crusader-no-remorse-decomp). This port is released under the same license, the [GNU GPL v3](LICENSE) or (at your option) any later version. The installer ships [makerom](https://github.com/3DSGuy/Project_CTR) under its own MIT license.
 
-The port's code and documentation are released under the [GNU GPL v3](LICENSE) or, at your option, any later version. You may use, study, modify, and redistribute them, provided that every redistributed version, modified or not, remains under the same license and includes its source code.
-
-This license applies only to this repository. *Crusader: No Remorse* remains the property of its rights holders. This project does not distribute the game's code or data. You must own a copy of the game to play it.
+*Crusader: No Remorse* remains the property of its rights holders. You must own a copy of the game to play it.
