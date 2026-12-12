@@ -1,7 +1,7 @@
 // crusader: runs the game from a saved game (milestone 1: the world runs, the
 // camera moves with the arrow keys).
 //
-//   crusader [data | game.iso | GAME.GOG] [--mod DIR] [--save N | --new-game | --map N [--egg E]] [-laurie] [--christmas] [--fullscreen] [--auto-save-names]  (neither: the start-up movies, then the menu) [--movie NAME | --movie-overlay NAME] [--frames N [--scroll DX DY] [--walk] [--fire] [--laser | --laser-red | --laser-green | --laser-blue [--turn N]] [--load FILE] [--use ID] [--hit ID] [--menu | --menu-load | --menu-credits | --menu-options | --menu-gamepad | --menu-display | --menu-new | --menu-no-limit] --png out.png [--wav out.wav] [--save-to FILE]]
+//   crusader [data | game.iso | GAME.GOG] [--mod DIR] [--save N | --new-game | --map N [--egg E]] [-laurie] [--christmas] [--fullscreen] [--auto-save-names]  (neither: the start-up movies, then the menu) [--movie NAME | --movie-overlay NAME] [--frames N [--scroll DX DY] [--walk] [--fire] [--laser | --laser-red | --laser-green | --laser-blue [--turn N]] [--load FILE] [--use ID] [--hit ID] [--menu | --menu-load | --menu-credits | --menu-options | --menu-gamepad | --menu-display | --menu-voxels | --menu-new | --menu-no-limit] --png out.png [--wav out.wav] [--save-to FILE]]
 //
 // With --png, runs N frames of 1/60 s without a window, moving the camera by
 // (DX, DY) usecode units per frame or making the player walk, and writes the
@@ -30,7 +30,7 @@
 // play): where a frame's time goes, the 3D lighting's part step by step.
 // --original shows the original display (F3 switches it in play: the
 // display enhancements hidden, Game::toggle_original_view).
-// Self-update (core/self_update.hpp): the update line of the main menu installs
+// Self-update (core/self_update.hpp): the update button of the main menu installs
 // the new version and restarts the game. --port-version V makes the program
 // believe it is that version (to test with --online-from, whose DIR then also
 // holds the files of the release: its assets are read there by name);
@@ -84,7 +84,9 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <exception>
@@ -95,6 +97,7 @@
 #include <stdexcept>
 #include <filesystem>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace crusader;
@@ -449,9 +452,11 @@ int main(int argc, char** argv) {
     int turn = 0;
     int fire_hold = 0;  // --fire-hold N: the fire key held for the first N frames, then released
     std::string load_file;
-    bool walk = false, fire = false, menu = false, menu_load = false, menu_credits = false, menu_options = false, menu_gamepad = false, menu_display = false,
+    bool walk = false, fire = false, menu = false, menu_load = false, menu_credits = false, menu_options = false, menu_gamepad = false, menu_display = false, menu_voxels = false,
          menu_new = false, menu_no_limit = false, menu_news = false;
     bool offline = false, online_ask = false;
+    std::filesystem::path voxel_model;
+    bool generate_voxels = false;  // --generate-voxels: the Silencer voxel library generated, then exit
 #ifdef __ANDROID__
     offline = true;
 #endif
@@ -510,10 +515,13 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--menu-options") == 0) menu = menu_options = true;
         else if (std::strcmp(argv[i], "--menu-gamepad") == 0) menu = menu_options = menu_gamepad = true;
         else if (std::strcmp(argv[i], "--menu-display") == 0) menu = menu_options = menu_display = true;
+        else if (std::strcmp(argv[i], "--menu-voxels") == 0) menu = menu_options = menu_voxels = true;
         else if (std::strcmp(argv[i], "--menu-new") == 0) menu = menu_new = true;
         else if (std::strcmp(argv[i], "--menu-no-limit") == 0) menu = menu_no_limit = true;
         else if (std::strcmp(argv[i], "--menu-news") == 0) menu = menu_news = true;
         else if (std::strcmp(argv[i], "--offline") == 0) offline = true;
+        else if (std::strcmp(argv[i], "--voxel-silencer") == 0 && i + 1 < argc) voxel_model = argv[++i];
+        else if (std::strcmp(argv[i], "--generate-voxels") == 0) generate_voxels = true;
         else if (std::strcmp(argv[i], "--check-online") == 0) return check_online();
         else if (std::strcmp(argv[i], "--online-from") == 0 && i + 1 < argc) online_from = argv[++i];
         else if (std::strcmp(argv[i], "--port-version") == 0 && i + 1 < argc) port_version = argv[++i];
@@ -601,6 +609,9 @@ int main(int argc, char** argv) {
             ~SdlQuitLast() { SDL_Quit(); }
         } sdl_quit_last;
         Game game(data, {}, mod);
+        if (generate_voxels) return game.generate_voxel_library_now();
+        if (!voxel_model.empty()) game.load_voxel_silencer(voxel_model);
+        game.allow_voxel_generation();
         game.set_port_version(port_version);
         // The online news and update notice (port addition): in play, from
         // the network once the player agreed; --online-from reads files.
@@ -750,7 +761,7 @@ int main(int argc, char** argv) {
                 game.key(0x1C, false, true, 0, 0x0D);
                 game.key(0x1C, false, false, 0);
             }
-            if (menu_gamepad || menu_display) {  // then the enhancements button, clicked
+            if (menu_gamepad || menu_display || menu_voxels) {  // then the enhancements button, clicked
                 game.mouse_move(440, 330);
                 game.mouse_button(1, true, 440, 330);
                 game.mouse_button(1, false, 440, 330);
@@ -759,8 +770,18 @@ int main(int argc, char** argv) {
                     game.key(scancode, scancode != 0x1C, false, 0);
                 };
                 if (menu_display) press(0x50, 0);  // down to DISPLAY
+                if (menu_voxels)
+                    for (int i = 0; i < 3; ++i) press(0x50, 0);  // down to GAME
                 press(0x1C, 0x0D);                 // the page (CONTROLS first)
                 if (menu_gamepad) press(0x1C, 0x0D);  // CONTROLLER, first on it
+                if (menu_voxels) {  // VOXEL SILENCER switched on: its library generated for 5 s
+                    for (int i = 0; i < 4; ++i) press(0x50, 0);
+                    press(0x1C, 0x0D);
+                    for (int i = 0; i < 300; ++i) {
+                        game.update(kFrameUs);
+                        std::this_thread::sleep_for(std::chrono::milliseconds(16));
+                    }
+                }
             }
             if (menu_new) {  // Enter on "new game": the difficulty screen
                 game.key(0x1C, false, true, 0, 0x0D);
@@ -804,6 +825,13 @@ int main(int argc, char** argv) {
         game.set_config_file(data / "CRUSADER.CFG");
         // The window mode the player last chose with Alt+Enter (issue #40).
         if (game.config().fullscreen) fullscreen = true;
+        // Gamescope (Steam Deck Gaming mode, issue #58) has no window manager:
+        // the window is never maximised, stays 640 x 480 x 2 and is shown 4:3
+        // whatever the resolution. Fullscreen takes the size of its output.
+        if (const char* desktop = std::getenv("XDG_CURRENT_DESKTOP");
+            std::getenv("GAMESCOPE_WAYLAND_DISPLAY") || (desktop && std::strstr(desktop, "gamescope"))) {
+            fullscreen = true;
+        }
 #ifdef __ANDROID__
         SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
 #endif
@@ -885,6 +913,8 @@ int main(int argc, char** argv) {
 #endif
         bool running = true;
         while (running) {
+            const bool analogue_movement = game.analogue_movement_enabled();
+            gamepad.set_roll_combo(game.roll_combo_available());
             SDL_Event ev;
             while (SDL_PollEvent(&ev)) {
                 remap.set_play(game.mouse_in_play());
@@ -933,6 +963,21 @@ int main(int argc, char** argv) {
                             continue;
                         }
                     }
+                    if (ev.type == SDL_MOUSEWHEEL && ev.wheel.y != 0) {
+                        game.key_input(kInputMouse + ((ev.wheel.y > 0) != (ev.wheel.direction == SDL_MOUSEWHEEL_FLIPPED)
+                                                          ? kMouseWheelUp : kMouseWheelDown));
+                        continue;
+                    }
+                }
+                // The wheel, bound to an action: one key press per notch (issue #57).
+                if (ev.type == SDL_MOUSEWHEEL && ev.wheel.y != 0) {
+                    const bool up = (ev.wheel.y > 0) != (ev.wheel.direction == SDL_MOUSEWHEEL_FLIPPED);
+                    for (int n = std::min(std::abs(ev.wheel.y), 4); n > 0; --n) {
+                        std::vector<KeyEvent> keys;
+                        if (!remap.wheel(up, &keys)) break;
+                        for (const KeyEvent& r : keys) game.key(r.scancode, r.extended, r.pressed, r.flags, r.ascii);
+                    }
+                    continue;
                 }
                 if (auto k = translate_key(ev)) {
                     if (pad_debug) std::printf("[key] sdl keyboard %02x%s %s%s\n", k->scancode, k->extended ? " ext" : "", k->pressed ? "down" : "up", k->shift() ? " shift" : "");
@@ -1001,20 +1046,29 @@ int main(int argc, char** argv) {
             }
 #endif
             // The controller: A/B confirm/cancel in menus, its stick moves the mouse.
+            const bool spider = analogue_movement && game.spider_control_active();
+            const bool steer_player = analogue_movement && !spider && game.world().state.controlled_npc == 1;
+            gamepad.set_free_movement(steer_player);
             gamepad.update(SDL_GetTicks());  // the sticks, now that both axes of each are in
             gamepad.set_menu(!game.mouse_in_play());
             gamepad.set_capture(game.waiting_for_pad());
-            gamepad.set_directional(game.config().directional_move);
-            gamepad.set_directional_aim(game.config().directional_aim);
+            gamepad.set_directional(!spider && (steer_player || game.config().directional_move));
+            gamepad.set_directional_aim(!spider && (steer_player || game.config().directional_aim));
+            gamepad.set_spider_control(spider && game.mouse_in_play());
             gamepad.set_weapon_out(game.weapon_out());
             double aim_deg = 0;
             const bool aim_pushed = gamepad.aim_stick(&aim_deg);  // (argument order is unspecified)
             game.set_aim_stick(aim_pushed, aim_deg);
+            double move_deg = 0;
+            std::uint8_t move_key = 0;
+            const bool move_pushed = steer_player && gamepad.move_stick(&move_deg, &move_key);
+            game.set_move_stick(move_pushed, move_deg, move_key);
             for (int b : gamepad.take_captured()) game.pad_button(b);
             for (const KeyEvent& k : gamepad.take_keys()) {
                 if (pad_debug) std::printf("[key] pad %02x%s %s\n", k.scancode, k.extended ? " ext" : "", k.pressed ? "down" : "up");
                 game.key(k.scancode, k.extended, k.pressed, k.flags, k.ascii);
             }
+            game.update_roll_input(gamepad.roll_mode_held(), gamepad.take_roll_direction());
             if (int dx, dy; (gamepad.mouse_motion(seconds, &dx, &dy), dx || dy)) {
                 game.mouse_move(game.cursor().x() + dx, game.cursor().y() + dy);
             }

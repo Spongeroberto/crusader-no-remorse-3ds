@@ -2212,6 +2212,30 @@ void test_casings() {
     CHECK(count(marks, MarkKind::Casing) + count(marks, MarkKind::Shell) == 0 && count(marks, MarkKind::Bullet) == 1);
 }
 
+// A live raster (the voxel Silencer) at half resolution: the pixels of the
+// full-size draw at even x and y, mirrored too, cut at the screen's edges.
+void test_live_frame_half() {
+    std::vector<std::int16_t> raster(7 * 5);
+    for (std::size_t i = 0; i < raster.size(); ++i) raster[i] = i % 4 == 3 ? std::int16_t{-1} : std::int16_t(10 + i);
+    ShapeFrame frame;
+    frame.width = 7;
+    frame.height = 5;
+    frame.xoff = 3;
+    frame.yoff = 4;
+    frame.live_pixels = raster;
+    for (const bool mirrored : {false, true}) {
+        for (const auto [x, y] : {std::pair{8, 6}, std::pair{9, 7}, std::pair{1, 2}, std::pair{14, 9}}) {
+            Surface8 full(16, 10);
+            frame.draw(full, x, y, mirrored);
+            Surface8 expected = Surface8::half(16, 10);
+            keep_every_other_pixel(full, expected);
+            Surface8 half = Surface8::half(16, 10);
+            frame.draw(half, x, y, mirrored);
+            CHECK(half.pixels == expected.pixels);
+        }
+    }
+}
+
 // Stereoscopic 3D: the depth written with a frame, through a window of the
 // screen too, flat or as a box; colours as without depth, translucent
 // pixels keep the depth they cover.
@@ -2288,6 +2312,7 @@ void test_stereo_depth() {
 
 int main() {
     test_stereo_depth();
+    test_live_frame_half();
     test_impact_marks();
     test_blood_marks();
     test_casings();

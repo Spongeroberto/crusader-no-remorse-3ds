@@ -104,6 +104,7 @@ ShapeLayout layout_for_archive(const std::string& filename) {
 // @orig 1378:0105; pixel test of ShapeButton_contains
 int ShapeFrame::pixel(int fx, int fy) const {
     if (fx < 0 || fy < 0 || fx >= width || fy >= height) return -1;
+    if (!live_pixels.empty()) return live_pixels[static_cast<std::size_t>(fy) * width + fx];
     std::size_t p = lines[fy];
     int lx = 0;
     while (lx < width) {
@@ -124,6 +125,7 @@ int ShapeFrame::pixel(int fx, int fy) const {
 
 // @orig none: consistency check for the tools
 bool ShapeFrame::runs_match_width() const {
+    if (!live_pixels.empty()) return live_pixels.size() == static_cast<std::size_t>(width) * height;
     for (int ly = 0; ly < height; ++ly) {
         std::size_t p = lines[ly];
         int lx = 0;
@@ -161,12 +163,31 @@ bool ShapeFrame::runs_match_width() const {
 // e2e/shape_draw_tests.cpp checks it pixel for pixel against the plain
 // per-pixel version on every frame of the game data.
 void ShapeFrame::draw(Surface8& dst, int x, int y, bool mirrored, const XformTable* xform) const {
+    const int top = y - yoff;
+    const int left = mirrored ? x + xoff - (width - 1) : x - xoff;
+
+    if (!live_pixels.empty()) {
+        // A live raster (the voxel Silencer), pixel by pixel. At half
+        // resolution, as draw_half: the pixels at even x and y only.
+        const int step = dst.half_resolution() ? 2 : 1;
+        const int sy0 = std::max(0, top), sx0 = std::max(0, left);
+        for (int sy = sy0 + (sy0 % step); sy < std::min(dst.height, top + height); sy += step) {
+            std::uint8_t* const row = dst.row(sy / step);
+            for (int sx = sx0 + (sx0 % step); sx < std::min(dst.width, left + width); sx += step) {
+                const int fx = mirrored ? left + width - 1 - sx : sx - left;
+                const int index = pixel(fx, sy - top);
+                if (index < 0) continue;
+                const auto color = static_cast<std::uint8_t>(index);
+                auto& out = row[sx / step];
+                out = xform ? xform->blend(color, out) : color;
+            }
+        }
+        return;
+    }
     if (dst.half_resolution()) {
         draw_half(dst, x, y, mirrored, xform);
         return;
     }
-    const int top = y - yoff;
-    const int left = mirrored ? x + xoff - (width - 1) : x - xoff;
 
     // Frame columns [fx0, fx1) and lines [ly0, ly1) that land on the surface.
     // Mirrored, frame column fx goes to surface column left + width - 1 - fx.

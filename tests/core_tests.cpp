@@ -86,6 +86,16 @@ void check_config() {
           "config frontroll erased when clear");
     GameConfig no_regret_fresh = GameConfig::parse("irq=7\r\n");
     check(!no_regret_fresh.front_roll && !no_regret_fresh.crouched_steps, "config frontroll/crouchedsteps default off");
+    GameConfig voxels = GameConfig::parse("voxelsilencer=true\r\n");
+    check(voxels.voxel_silencer && !voxels.voxel_library_available, "config voxel mode persists the preference only");
+    check(GameConfig::parse(voxels.text()).voxel_silencer, "config voxel mode round trips");
+    check(!voxels.analogue_movement, "voxel mode leaves movement alone");
+    GameConfig movement = GameConfig::parse("analoguemovement=true\r\n");
+    check(movement.analogue_movement && !movement.voxel_silencer,
+          "analogue movement can be enabled on its own");
+    const auto round_trip = GameConfig::parse(movement.text());
+    check(round_trip.analogue_movement && !round_trip.voxel_silencer,
+          "analogue movement preference round trips");
 
     // "autosave" (port addition): on by default, written only when switched off.
     GameConfig saving = GameConfig::parse("irq=7\r\n");
@@ -378,6 +388,21 @@ void check_config() {
     const GameConfig kold = GameConfig::parse(before + "\r\n");
     check(kold.keys.action_of(0x3D) == kKeyForward && kold.keys.inputs[kKeyOriginalView] == kInputNone,
           "keys added action leaves a taken input");
+    // Issue #57: the drop weapon action (Ctrl + D) and the wheel's inputs are kept.
+    check(KeySettings{}.inputs[kKeyDropWeapon] == kInputNone &&
+              modifier_action(kKeyActions[kKeyDropWeapon].modifier) == kKeyCtrl &&
+              kKeyActions[kKeyDropWeapon].scancode == 0x20,
+          "keys drop weapon is Ctrl + D");
+    p.keys = KeySettings{};
+    p.keys.assign(kKeyDropWeapon, 0x22);
+    p.keys.assign(kKeyPrevWeapon, kInputMouse + kMouseWheelUp);
+    p.keys.assign(kKeyNextWeapon, kInputMouse + kMouseWheelDown);
+    const GameConfig kw = GameConfig::parse(p.text());
+    check(kw.keys.inputs == p.keys.inputs && kw.keys.action_of(kInputMouse + kMouseWheelDown) == kKeyNextWeapon,
+          "config keys wheel and drop round trip");
+    check(input_label(kInputMouse + kMouseWheelUp) == "MOUSE WHEEL UP" &&
+              input_label(kInputMouse + kMouseWheelDown) == "MOUSE WHEEL DOWN",
+          "wheel names");
     p.keys = KeySettings{};
     check(p.text().find("keymap") == std::string::npos, "config keys erased when back to defaults");
     check(input_label(0x11) == "W" && input_label(0x39) == "SPACE" && input_label(0xCB) == "LEFT ARROW" &&

@@ -68,9 +68,33 @@ GameData GameData::load(const std::filesystem::path& data) {
         const Shape shape = Shape::parse(shapes.entry(s), ShapeLayout::World, true);
         for (std::size_t f = 0; f < shape.frames().size() && f < 32; ++f) {
             if (is_black({static_cast<std::uint16_t>(s), static_cast<std::uint8_t>(f)})) {
-                d.black_frames[static_cast<std::uint16_t>(s)] = static_cast<std::uint8_t>(f);
-                break;
+                d.black_frames.emplace(static_cast<std::uint16_t>(s), static_cast<std::uint8_t>(f));
+                d.black_wall_frames.insert({static_cast<std::uint16_t>(s), static_cast<std::uint8_t>(f)});
+                // The colour of its top edge: each column's first opaque
+                // pixel, averaged.
+                const ShapeFrame& fr = shape.frames()[f];
+                int r = 0, g = 0, b = 0, n = 0;
+                for (int x = 0; x < fr.width; ++x) {
+                    for (int y = 0; y < fr.height; ++y) {
+                        const int c = fr.pixel(x, y);
+                        if (c < 0) continue;
+                        r += palette.colors[c].r, g += palette.colors[c].g, b += palette.colors[c].b, ++n;
+                        break;
+                    }
+                }
+                if (n) {
+                    d.black_tops[{static_cast<std::uint16_t>(s), static_cast<std::uint8_t>(f)}] =
+                        Rgb{static_cast<std::uint8_t>(r / n), static_cast<std::uint8_t>(g / n), static_cast<std::uint8_t>(b / n)};
+                }
             }
+        }
+    }
+    for (std::size_t m = 1; m < 64 && m < d.maps.size(); ++m) {
+        for (const LevelItem& i : d.maps[m].items) {
+            if (i.shape >= d.shapes.size()) continue;
+            const ShapeInfo& s = d.shapes[i.shape];
+            if (s.is(ShapeInfo::kFixed) || s.is(ShapeInfo::kNpc) || s.is(ShapeInfo::kEditor)) continue;
+            if (is_black({i.shape, i.frame})) d.black_loose.insert({i.shape, i.frame});
         }
     }
     return d;
@@ -128,6 +152,7 @@ std::vector<GeneratedLevel> regenerate_levels(Project& project, const GameData& 
             mo.source_map = l.source_map;
             mo.map = l.map;
             mo.next_map = l.next_map;
+            mo.upstairs = no_limit_upstairs(mo.seed);
             GeneratedLevel g{l.map, generate_mission(data, mission_steps(mo.seed, &mo.plan), mo), l};
             if (g.result.rooms.empty()) {
                 error = "seed " + std::to_string(l.seed) + ": " + (g.result.notes.empty() ? "no mission" : g.result.notes.front());
@@ -165,6 +190,7 @@ std::vector<GeneratedLevel> generate_mission_levels(Project& project, const Game
     o.source_map = source_map;
     o.map = map;
     o.next_map = map;
+    o.upstairs = no_limit_upstairs(seed);
     GeneratedLevel g{map, generate_mission(data, mission_steps(o.seed, &o.plan), o), {}};
     g.entry.map = map;
     g.entry.seed = seed;

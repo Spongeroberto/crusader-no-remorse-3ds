@@ -53,6 +53,8 @@
 #include "engine/world/render.hpp"
 #include "engine/world/world.hpp"
 #include "engine/world/world_mouse.hpp"
+#include "game/voxel_generator.hpp"
+#include "game/voxel_silencer.hpp"
 
 #include <cstdint>
 #include <deque>
@@ -288,6 +290,25 @@ public:
     bool render_christmas(const Surface8& screen, std::vector<std::uint32_t>& argb, bool ready);
     // The GPU that shades the lighting (null: the processor). Kept by the caller.
     void set_lighting_gpu(LightingGpu* gpu);
+    void load_voxel_silencer(const std::filesystem::path& path);
+    // @orig none: voxel rendering. Lets the VOXEL SILENCER option generate the
+    // library (data/voxels/Silencer.svx) when it has none: in a thread of its
+    // own, its progress in GameConfig::voxel_generation. Off by default, so
+    // that the tests never start one.
+    void allow_voxel_generation() { voxel_generation_allowed_ = true; }
+    // @orig none: voxel rendering. Generates the library now (--generate-voxels),
+    // its progress on stderr; 0 once written.
+    int generate_voxel_library_now();
+    // @orig none: voxel rendering option
+    bool voxel_mode_enabled() const { return voxel_enabled_; }
+    // @orig none: analogue movement option
+    bool analogue_movement_enabled() const { return free_movement_; }
+    bool roll_combo_available() const;
+    void update_roll_input(bool held, std::optional<double> direction);
+    // @orig none: voxel renderer diagnostics
+    unsigned voxel_draws() const { return voxel_draws_; }
+    // @orig none: voxel renderer diagnostics
+    unsigned voxel_walk_draws() const { return voxel_walk_draws_; }
     // The 3D lighting (null until first switched on), for the tests.
     const WorldLighting* lighting() const { return lighting_.get(); }
     // Port addition (smoke): the muzzle of the player's weapon as the last
@@ -362,6 +383,9 @@ public:
         aim_stick_ = active;
         aim_stick_deg_ = screen_deg;
     }
+    void set_move_stick(bool active, double screen_deg, std::uint8_t scancode = 0);
+    bool spider_control_active() const;
+    void set_free_movement(bool enabled);
     bool mouse_in_play() const { return !modal() && !movie_; }
     // The controlled NPC's facing as a screen direction (degrees,
     // counter-clockwise from east), for set_aim_stick to aim straight ahead.
@@ -511,7 +535,7 @@ public:
     void enable_online(UrlFetch fetch, std::function<void(const std::string&)> open_url, bool synchronous = false);
     // Port addition (core/self_update.hpp): the newer version can be installed
     // by the game itself, from the main menu when no game is running: the
-    // update line then opens the UpdateDialog. `hooks` give the network,
+    // update button then opens the UpdateDialog. `hooks` give the network,
     // `install_dir` is the folder of the executable `exe_name`, `suffix`
     // names this system's archive in the release (platform_archive_suffix(),
     // null: no install). Needs enable_online. `synchronous`: the install
@@ -592,6 +616,17 @@ private:
     // view keeps its size: a screen of another size gets its centre.
     void render_view(Surface8& screen, RenderStats* stats = nullptr, bool keep_view = false);
     void zoom_overlay(Surface8& screen, const ModalGump::Area& area, const std::optional<ModalGump::Area>& focus) const;
+    bool draw_voxel_silencer(std::vector<DrawItem>& list);
+    void apply_voxel_config();
+    void update_voxel_generation();
+    bool voxel_library_outdated() const;
+    std::function<VoxelGeneratorInput()> voxel_generator_input() const;
+    void draw_player_weapon(Surface8& surface, const DrawItem& player);
+    void update_player_heading();
+    std::optional<float> player_aim_heading() const;
+    bool turn_player_freely(const GameKeyEvent& event);
+    bool prepare_player_locomotion(const GameKeyEvent& event);
+    void handle_control_key(const GameKeyEvent& event);
     template <typename Draw>
     void draw_window(Surface8& screen, int x0, int y0, Draw&& draw);
     template <typename Draw>
@@ -627,6 +662,10 @@ private:
     bool aim_stick_ = false;
     double aim_stick_deg_ = 0;
     bool hold_to_aim_ = false;
+    std::optional<float> move_stick_heading_;
+    bool free_movement_ = false;
+    std::optional<float> relative_heading_;
+    int relative_direction_ = -1;
     WeaponOverlay weapon_overlay_;
     DamageMarks damage_marks_;  // port addition (GameConfig::impact_marks)
     Casings casings_;           // port addition (GameConfig::casings)
@@ -644,6 +683,29 @@ private:
     std::optional<GunTip> gun_tip_;      // port addition (smoke), gun_tip()
     std::optional<GunTip> drawn_gun_tip(const ShapeFrame& weapon, int x, int y) const;
     // Port addition (GameConfig::lighting), made when first switched on.
+    VoxelSilencer voxel_silencer_;
+    std::unique_ptr<VoxelGeneration> voxel_generation_;
+    std::unique_ptr<VoxelGeneration> voxel_generation_cancelled_;  // stopping, not waited for
+    bool voxel_generation_allowed_ = false;
+    bool voxel_library_refreshed_ = false;  // voxel_library_outdated() acted on, this session
+    std::optional<double> pending_roll_direction_;
+    bool voxel_enabled_ = false;
+    bool voxel_was_visible_ = false;
+    std::uint16_t voxel_previous_pose_ = VoxelSilencer::kMissingPose;
+    std::uint16_t voxel_source_frame_ = 0;
+    std::uint16_t voxel_action_ = 0;
+    std::size_t voxel_action_frame_ = 0;
+    bool voxel_source_mirrored_ = false;
+    unsigned voxel_draws_ = 0;
+    unsigned voxel_walk_draws_ = 0;
+    bool player_heading_valid_ = false;
+    float player_heading_ = 0.f;
+    float player_target_heading_ = 0.f;
+    float player_turn_start_ = 0.f;
+    float player_turn_time_ = 0.f;
+    std::optional<float> last_stick_heading_;
+    int last_stick_direction_ = -1;
+    float player_heading_elapsed_ = 0.f;
     std::unique_ptr<WorldLighting> lighting_;
     LightingGpu* lighting_gpu_ = nullptr;
     Palette palette_;
@@ -819,6 +881,7 @@ private:
     } campaign_;  // what a No Limit level replaced
     void use_mod(const std::filesystem::path& mod, const std::filesystem::path& save_dir);
     void leave_no_limit();
+    void give_no_limit_kit();
     bool end_credits_pending_ = false; // Game::I_playCredits: its process has not run yet
     bool end_credits_ = false;         // the credits running are the end of the game's
     std::vector<std::string> next_movies_;  // Game_start: movies to play after the current one

@@ -80,7 +80,7 @@ constexpr Entry kMainEntries[] = {Entry::Controls, Entry::Display, Entry::Effect
                                   Entry::Game,     Entry::Cheats,  Entry::Back};
 constexpr Entry kControlsEntries[] = {Entry::Keyboard,   Entry::Pad,         Entry::Directional, Entry::Aim,
                                       Entry::Draw,       Entry::PreciseAim,  Entry::Run,
-                                      Entry::Vibration,  Entry::VibrationIntensity, Entry::Back};
+                                      Entry::Vibration,  Entry::VibrationIntensity, Entry::AnalogueMovement, Entry::Back};
 constexpr Entry kDisplayEntries[] = {Entry::Native,     Entry::Zoom,          Entry::Smooth,  Entry::Follow,
                                      Entry::Lighting,   Entry::LightingQuality, Entry::Smoke, Entry::Flashlight,
                                      Entry::CeilingLights, Entry::Ambient,    Entry::Back};
@@ -93,10 +93,11 @@ std::string quality_label(int quality) {
 constexpr Entry kEffectsEntries[] = {Entry::Impact,      Entry::Blood,       Entry::Casings,
                                      Entry::BarrelLeaks, Entry::GlassDebris, Entry::SceneryDebris,
                                      Entry::LaserSight,  Entry::LaserColour, Entry::Back};
-constexpr Entry kGameEntries[] = {Entry::Autosave, Entry::FixBugs, Entry::Language, Entry::Online, Entry::Back};
+constexpr Entry kGameEntries[] = {Entry::Autosave, Entry::FixBugs, Entry::Language, Entry::Online,
+                                  Entry::VoxelSilencer, Entry::Back};
 // From 24 to 31 December (EnhancementsScreen::set_christmas_option).
 constexpr Entry kGameEntriesChristmas[] = {Entry::Autosave, Entry::FixBugs, Entry::Language, Entry::Online,
-                                           Entry::Christmas, Entry::Back};
+                                           Entry::VoxelSilencer, Entry::Christmas, Entry::Back};
 constexpr Entry kCheatsEntries[] = {Entry::RemainsLoot, Entry::Back};
 constexpr Entry kNoRegretEntries[] = {Entry::FrontRoll, Entry::CrouchedSteps, Entry::Back};
 
@@ -288,6 +289,16 @@ void EnhancementsScreen::draw(Surface8& screen) const {
             name = tr("3D LIGHTING");
             on = config_->lighting;
             break;
+        case Entry::AnalogueMovement:
+            name = tr("ANALOGUE MOVEMENT");
+            on = config_->analogue_movement;
+            break;
+        case Entry::VoxelSilencer:
+            name = tr("VOXEL SILENCER");
+            on = config_->voxel_silencer;
+            // Its library being generated: how far.
+            if (config_->voxel_generation >= 0) value = std::to_string(int(config_->voxel_generation * 100)) + "%";
+            break;
         case Entry::LightingQuality:
             name = tr("LIGHTING QUALITY");
             value = quality_label(config_->lighting_quality);
@@ -390,6 +401,34 @@ void EnhancementsScreen::draw(Surface8& screen) const {
         const int width = TextWriter(*fonts_, kFont).measure(note).width;
         print_tinted(screen, *fonts_, (screen.width - width) / 2, panel_y1 + 30, note, kDimGreen);
     }
+    if (page_ == Page::Game && focus_ == row_of(Entry::VoxelSilencer)) {
+        // Without its library, the option generates it from the game data
+        // (game/voxel_generator.hpp): a bar shows how far it is.
+        const bool generating = config_->voxel_generation >= 0;
+        const std::string note = generating                          ? tr("GENERATING THE VOXEL MODEL")
+                                 : config_->voxel_generation_failed  ? tr("VOXEL MODEL GENERATION FAILED")
+                                 : config_->voxel_library_available ? tr("GAMEPAD RECOMMENDED")
+                                                                     : tr("GENERATED ON FIRST USE");
+        const int width = TextWriter(*fonts_, kFont).measure(note).width;
+        const int y = panel_y1 + (language_needs_restart() ? 56 : 30);
+        print_tinted(screen, *fonts_, (screen.width - width) / 2, y, note, kDimGreen);
+        if (generating) {
+            constexpr int kBarWidth = 160, kBarHeight = 6;
+            const int x0 = (screen.width - kBarWidth) / 2, y0 = y + 8;
+            const int x1 = x0 + kBarWidth - 1, y1 = y0 + kBarHeight - 1;
+            hline(screen, x0, y0, x1, kDimGreen);
+            hline(screen, x0, y1, x1, kDimGreen);
+            vline(screen, x0, y0, y1, kDimGreen);
+            vline(screen, x1, y0, y1, kDimGreen);
+            const int filled = int(std::clamp(config_->voxel_generation, 0.0f, 1.0f) * float(kBarWidth - 4));
+            if (filled > 0) fill_rect(screen, x0 + 2, y0 + 2, x0 + 1 + filled, y1 - 2, kGreen);
+        }
+    }
+    if (focus_ == row_of(Entry::AnalogueMovement)) {
+        const std::string note = tr("360 DEGREE MOVEMENT AND WALL SLIDING");
+        const int width = TextWriter(*fonts_, kFont).measure(note).width;
+        print_tinted(screen, *fonts_, (screen.width - width) / 2, panel_y1 + 30, note, kDimGreen);
+    }
     // The No Regret page: the keys of its moves (no_regret_moves.hpp).
     if (page_ == Page::NoRegret) {
         int y = panel_y1 + 30;
@@ -472,6 +511,8 @@ void EnhancementsScreen::activate(int row) {
     case Entry::Smooth: config_->smooth_scaling = !config_->smooth_scaling; break;
     case Entry::Follow: config_->follow_player = !config_->follow_player; break;
     case Entry::Lighting: config_->lighting = !config_->lighting; break;
+    case Entry::AnalogueMovement: config_->analogue_movement = !config_->analogue_movement; break;
+    case Entry::VoxelSilencer: config_->voxel_silencer = !config_->voxel_silencer; break;
     case Entry::LightingQuality: config_->lighting_quality = (std::clamp(config_->lighting_quality, 0, 2) + 1) % 3; break;
     case Entry::Smoke: config_->volumetric_smoke = !config_->volumetric_smoke; break;
     case Entry::Flashlight: config_->flashlight = !config_->flashlight; break;

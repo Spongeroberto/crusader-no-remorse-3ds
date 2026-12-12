@@ -33,6 +33,7 @@ enum class Purpose {
     kTransit,     // machines, a few guards
     kClimax,      // the largest room, fully guarded
     kExtraction,  // a small dead end with the exit teleporter, quiet
+    kSupplies,    // a store off the way, quiet: medikits and ammunition
 };
 const char* purpose_name(Purpose p);
 
@@ -51,14 +52,30 @@ struct MissionStep {
 // mission come from them, so that it keeps one look.
 std::vector<int> look_alike_maps(const GameData& data, int source_map);
 
+// The source maps of Crusader: No Limit (docs/GENERATEUR.md, "Source
+// maps"): the mission maps whose rooms give missions that pass the visual
+// review, and the one a seed draws (from bits of its own: not the plan's).
+const std::vector<int>& no_limit_sources();
+int no_limit_source(std::uint32_t seed);
+// Milestone 6, a mission that crosses two looks: in one mission out of
+// three, the steps behind the first locked door take their rooms from
+// another of those maps (and the maps that look like it); 0 for none.
+int no_limit_second_source(std::uint32_t seed, int source_map);
+// Storeys: whether a seed's way out is upstairs (MissionOptions::upstairs).
+// `no_limit_upstairs_override` (tests): -1 by the seed, 0 never, 1 always.
+bool no_limit_upstairs(std::uint32_t seed);
+extern int no_limit_upstairs_override;
+
 // The demo mission: arrival, contact, the key office off it, the locked
 // control room, machines, the climax, extraction.
 std::vector<MissionStep> demo_mission();
 
 // The plan of the mission of a seed, among a few (the demo; two cards, the
 // second behind the first door and the climax behind the second; a longer
-// crossing, its key in a dead end half-way). `name`, when given, receives
-// the plan's name.
+// crossing, its key in a dead end half-way; wings, a hall that opens on the
+// key room, a store and the locked way on; a gauntlet of three fights, the
+// climax locked behind the last). `name`, when given, receives the plan's
+// name.
 std::vector<MissionStep> mission_steps(std::uint32_t seed, std::string* name = nullptr);
 
 struct MissionOptions {
@@ -68,6 +85,10 @@ struct MissionOptions {
     std::uint8_t next_egg = 0x1E;
     int first_card = 1;
     std::string plan;  // the plan's name, for the notes
+    // Two storeys (docs/GENERATEUR.md, "Storeys in missions"): the way out
+    // upstairs (z 96), its room reached by a lift corridor in place of its
+    // joint, when one fits.
+    bool upstairs = false;
 };
 
 // The level of `steps`, with its rooms from the source map. The Result's
@@ -83,7 +104,9 @@ Result generate_mission(const GameData& data, const std::vector<MissionStep>& st
 // From the start, the player's box (3 x 3 cells of 16 units) walks over the
 // level's walkable cells and doors (WalkGrid) to each room's entrance, to
 // the exit and to each key. Empty when it does, else what it cannot reach.
-// `failed_room`, when given, receives the room that cannot be reached (-1: none).
-std::string check_walkable(const Result& result, const GameData& data, int* failed_room = nullptr);
+// `failed_room`, when given, receives the room that cannot be reached (-1: none);
+// `failed_panel`, whether what cannot be reached is its gun panel.
+std::string check_walkable(const Result& result, const GameData& data, int* failed_room = nullptr,
+                           bool* failed_panel = nullptr);
 
 }  // namespace crusader::editor::gen

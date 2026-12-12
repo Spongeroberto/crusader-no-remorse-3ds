@@ -93,6 +93,9 @@ struct Lock {
     Spot barrier, key, reader;  // positions (reader: the card reader or the keypad)
     Spot code_box, desk;        // keypad doors: the VALUEBOX, the monitor's desk
     std::uint8_t message = 0;   // keypad doors: the monitor's text (TEXTFILE)
+    // Missions: where the player stands to use the key (a switch or a panel
+    // on a wall, a monitor on a desk); (0, 0): at the key itself (a card).
+    Spot front;
 };
 
 // A passage between two rooms: a corridor with a door at each end.
@@ -176,6 +179,12 @@ struct Result {
     std::vector<Guard> reinforcements;
     std::vector<Turret> turrets;
     std::vector<Steam> steams;
+    // Missions: medikits, clips and batteries laid for the player (their
+    // far corners), milestone 5.
+    std::vector<Spot> supplies;
+    // Missions: floor mines (a field in a room crossed, off its lanes) and
+    // explosive barrels by guards (lot 4d); item positions.
+    std::vector<Spot> mines, barrels;
     int storeys = 1;
     int start_room = 0, exit_room = 0;
     Spot start, exit;  // the arrival egg; the exit pad's centre

@@ -35,6 +35,7 @@
 #include "engine/world/projectile.hpp"
 #include "engine/world/teleport.hpp"
 #include "editor/generator/manifest.hpp"
+#include "editor/generator/mission.hpp"
 #include "editor/level.hpp"
 #include "editor/project.hpp"
 #include "game/game.hpp"
@@ -107,6 +108,7 @@ void test_player_walks(const std::filesystem::path& data) {
     // Keys as the keyboard interrupt sees them: E0-extended arrows.
     constexpr std::uint8_t kUp = 0x48, kRight = 0x4D;
     Game game(data, test_saves(data));
+    game.config().analogue_movement = false;  // the original moves, whatever CRUSADER.CFG says
     game.load_save(1);
     World& w = game.world();
     auto run = [&](int frames) {
@@ -1331,8 +1333,8 @@ void test_credits(const std::filesystem::path& data) {
 // "credits": the difficulty screen, then a level of the generator played in
 // its own mod folder, with its own saves; "new game" goes back to the game's.
 // The online part of the main menu in every language: the NEWS button holds
-// its word (measured in the language in use), the update line lies above the
-// version lines (438), the update window holds its lines and its buttons, each
+// its word (measured in the language in use), the update button its own,
+// left of it on the screen, the update window holds its lines and its buttons, each
 // button its name (the German INSTALLIEREN, ABBRECHEN).
 struct StubOnline : MenuOnline {
     bool ask() const override { return false; }
@@ -1379,8 +1381,8 @@ void test_online_texts_fit(const std::filesystem::path& data) {
         std::printf("online texts: %s\n", language);
         const MainMenu::Rect news = m->button(MainMenu::kNews);
         CHECK(news.x1 - news.x0 + 1 >= width("NEWS") + 30 && news.x0 > 320);
-        const MainMenu::Rect line = m->update_line();
-        CHECK(line.x0 >= 0 && line.x1 < 640 && line.y0 > 380 && line.y1 < 438);
+        const MainMenu::Rect update = m->button(MainMenu::kUpdate);
+        CHECK(update.x1 - update.x0 + 1 >= width("UPDATE TO %s") + 30 && update.x0 >= 10 && update.x1 < news.x0);
 
         char title[160];
         std::snprintf(title, sizeof title, tr("UPDATE TO %s"), "1.44.0");
@@ -1448,7 +1450,7 @@ void test_online_menu(const std::filesystem::path& data) {
     const MainMenu* m = game.menu();
     CHECK(m && m->updates_question() && m->updates_question()->yes_focused());
     if (!m) return;
-    CHECK(!m->has_news() && m->update_line().x1 < m->update_line().x0);
+    CHECK(!m->has_news() && !m->has_update());
     press(game, 0x4D, true);
     CHECK(m->updates_question() && !m->updates_question()->yes_focused());
     press(game, 0x1C, false, 0x0D);
@@ -1470,17 +1472,46 @@ void test_online_menu(const std::filesystem::path& data) {
     CHECK(game.latest_release() && game.news().size() == 2);  // tomorrow's is not shown yet
     CHECK(m->has_news() && !game.news().empty() && game.news()[0].title == "HIER");
 
-    // The update notice: a press opens the release's page.
-    const MainMenu::Rect line = m->update_line();
-    CHECK(line.x1 > line.x0 && line.y0 > 360 && line.y1 < 438);
+    // The update and news buttons, side by side in the black band above the
+    // background.
+    const MainMenu::Rect line = m->button(MainMenu::kUpdate);
+    const MainMenu::Rect b = m->button(MainMenu::kNews);
+    CHECK(m->has_update() && line.x1 > line.x0 && line.y0 == b.y0 && line.y1 == b.y1 && b.y1 < 120);
+    CHECK(line.x1 < b.x0 && b.x0 - line.x1 < 20 && line.x0 > 0);
+    if (const char* shots = std::getenv("TRAIL_SHOTS")) {
+        Surface8 screen(Game::kScreenWidth, Game::kScreenHeight);
+        game.render(screen);
+        write_png(std::filesystem::path(shots) / "menu-online-buttons.png", screen, game.palette());
+    }
+    // Each with its icon left of its text: lit pixels in the frame before it.
+    {
+        Surface8 screen(Game::kScreenWidth, Game::kScreenHeight);
+        game.render(screen);
+        for (const MainMenu::Rect& r : {line, b}) {
+            int lit = 0;
+            for (int y = r.y0 + 4; y <= r.y1 - 4; ++y)
+                for (int x = r.x0 + 4; x <= r.x0 + 26; ++x) lit += screen.row(y)[x] == menu_colour::kDimGreen;
+            CHECK(lit >= 20);
+        }
+    }
+    // The update: a press opens the release's page.
     game.mouse_button(true, (line.x0 + line.x1) / 2, (line.y0 + line.y1) / 2);
     game.mouse_button(false, (line.x0 + line.x1) / 2, (line.y0 + line.y1) / 2);
+    CHECK(opened == "https://example.org/r" && m->selected() == MainMenu::kUpdate);
+    // Keys: right to the news, left back, down to "options", up to the news.
+    press(game, 0x4D, true);
+    CHECK(m->selected() == MainMenu::kNews);
+    press(game, 0x4B, true);
+    CHECK(m->selected() == MainMenu::kUpdate);
+    opened.clear();
+    press(game, 0x1C, false, 0x0D);
     CHECK(opened == "https://example.org/r");
+    press(game, 0x50, true);
+    CHECK(m->selected() == MainMenu::kOptions);
+    press(game, 0x48, true);
+    CHECK(m->selected() == MainMenu::kNews);
 
-    // The news button, in the black band above the background, with the red
-    // disc of the 2 news not read on its corner.
-    const MainMenu::Rect b = m->button(MainMenu::kNews);
-    CHECK(b.y1 < 120 && b.x0 > 320);
+    // The red disc of the 2 news not read on the news button's corner.
     auto reds = [&] {
         Surface8 screen(Game::kScreenWidth, Game::kScreenHeight);
         game.render(screen);
@@ -1511,10 +1542,10 @@ void test_online_menu(const std::filesystem::path& data) {
 
     // Switched off in the enhancements window: no notice, no news.
     game.config().check_updates = 0;
-    CHECK(!m->has_news() && m->update_line().x1 < m->update_line().x0);
+    CHECK(!m->has_news() && !m->has_update());
 }
 
-// Port addition: the update line installs the new version itself (core/
+// Port addition: the update button installs the new version itself (core/
 // self_update.hpp, the UpdateDialog of news_screen.hpp), from the menu of a
 // launch (no game running), with fake downloads and a scratch install folder.
 void test_self_update_menu(const std::filesystem::path& data) {
@@ -1590,7 +1621,7 @@ void test_self_update_menu(const std::filesystem::path& data) {
         }
     };
     const auto update_line = [](const MainMenu* m) {
-        MainMenu::Rect r = m->update_line();
+        MainMenu::Rect r = m->button(MainMenu::kUpdate);
         r.x0 = (r.x0 + r.x1) / 2;
         r.x1 = r.x0;
         return r;
@@ -1606,7 +1637,7 @@ void test_self_update_menu(const std::filesystem::path& data) {
         return {-1, -1, -2, -2};
     };
 
-    // In a game: the update line opens the page, as before (the program would restart).
+    // In a game: the update button opens the page, as before (the program would restart).
     {
         make_install();
         Game game(data, test_saves(data));
@@ -1614,7 +1645,7 @@ void test_self_update_menu(const std::filesystem::path& data) {
         game.load_save(1);
         press(game, 0x01, false, 0x1B);
         const MainMenu* m = game.menu();
-        CHECK(m && m->update_line().x1 > m->update_line().x0);
+        CHECK(m && m->has_update());
         if (!m) return;
         click(game, update_line(m));
         CHECK(!m->update_dialog() && opened == "https://example.org/r" && downloads == 0);
@@ -1628,7 +1659,7 @@ void test_self_update_menu(const std::filesystem::path& data) {
         make_game(game, false);
         start_menu(game);
         const MainMenu* m = game.menu();
-        CHECK(m && m->update_line().x1 > m->update_line().x0);
+        CHECK(m && m->has_update());
         if (!m) return;
         click(game, update_line(m));
         CHECK(!m->update_dialog() && opened == "https://example.org/r");
@@ -1642,7 +1673,7 @@ void test_self_update_menu(const std::filesystem::path& data) {
         make_game(game, true);
         start_menu(game);
         const MainMenu* m = game.menu();
-        CHECK(m && m->update_line().x1 > m->update_line().x0);
+        CHECK(m && m->has_update());
         if (!m) return;
         click(game, update_line(m));
         const UpdateDialog* d = m->update_dialog();
@@ -1704,12 +1735,44 @@ void test_self_update_menu(const std::filesystem::path& data) {
     fs::remove_all(install);
 }
 
+// What the player carries (shape and quality of each item, sorted), his
+// battery and shield levels.
+struct Kit {
+    std::vector<std::pair<std::uint16_t, std::uint16_t>> items;
+    int battery = 0, shield = 0;
+    bool operator==(const Kit&) const = default;
+};
+Kit kit_of(const World& w) {
+    Kit k;
+    w.for_each([&](const Item& i) {
+        if (i.parent == 1) k.items.emplace_back(i.shape, i.quality);
+    });
+    std::sort(k.items.begin(), k.items.end());
+    k.battery = w.state.battery;
+    k.shield = w.npc_word(1, kNpcShieldLevel);
+    return k;
+}
+
+// The first mission's kit at `difficulty`: a new game, its movie skipped, its
+// arrival scene played to the end (as test_new_game).
+Kit first_mission_kit(const std::filesystem::path& data, int difficulty) {
+    Game game(data, test_saves(data));
+    game.new_game(difficulty);
+    game.update(kFrameUs);
+    game.key(0x01, false, true, 0, 0x1B);
+    for (int f = 0; game.movie() && f < 200; ++f) game.update(kFrameUs);
+    game.key(0x01, false, false, 0);
+    World& w = game.world();
+    for (int f = 0; f < 60 || (w.state.avatar_in_stasis && f < 900); ++f) game.update(kFrameUs);
+    CHECK(!w.state.avatar_in_stasis);
+    return kit_of(w);
+}
+
 void test_no_limit_menu(const std::filesystem::path& data) {
     const auto dir = std::filesystem::temp_directory_path() / "crusader_no_limit_test";
     std::filesystem::remove_all(dir);
     Game game(data, test_saves(data));
     game.set_no_limit_dir(dir);
-    game.set_no_limit_seed(42);
     game.load_save(1);
     press(game, 0x01, false, 0x1B);  // menu
     const MainMenu* m = game.menu();
@@ -1745,7 +1808,9 @@ void test_no_limit_menu(const std::filesystem::path& data) {
     press(game, 0x48, true);
     CHECK(m->selected() == MainMenu::kOptions);
     press(game, 0x50, true);
-    // Enter: the difficulty screen; level 2 clicked starts the level.
+    // Enter: the difficulty screen; level 2 clicked: the seed screen (milestone
+    // 7), "SEED: RANDOM" until digits are typed; 4, 2, 7, Backspace, then a
+    // click on START starts the level of seed 42.
     press(game, 0x1C, false, 0x0D);
     const DifficultyScreen* ds = m->difficulty_screen();
     CHECK(ds != nullptr);
@@ -1753,14 +1818,39 @@ void test_no_limit_menu(const std::filesystem::path& data) {
     const auto level2 = ds->button(2);
     game.mouse_button(true, level2.x0 + 10, level2.y0 + 5);
     game.mouse_button(false, level2.x0 + 10, level2.y0 + 5);
+    const SeedScreen* seed_screen = game.menu() ? game.menu()->seed_screen() : nullptr;
+    CHECK(seed_screen && seed_screen->digits().empty() && seed_screen->start_focused());
+    if (!seed_screen) return;
+    {
+        Surface8 screen(Game::kScreenWidth, Game::kScreenHeight);
+        game.render(screen);  // the window over the menu
+        const SeedScreen::Rect start = seed_screen->button(true);
+        int frame = 0;
+        for (int x = start.x0; x <= start.x1; ++x) frame += screen.row(start.y0)[x] != 0;
+        CHECK(frame > (start.x1 - start.x0) / 2);
+    }
+    press(game, 0x05, false, '4');
+    press(game, 0x03, false, '2');
+    press(game, 0x08, false, '7');
+    press(game, 0x0E, false, 0x08);
+    CHECK(seed_screen->digits() == "42" && seed_screen->seed() == 42);
+    if (const char* shots = std::getenv("TRAIL_SHOTS")) {
+        Surface8 screen(Game::kScreenWidth, Game::kScreenHeight);
+        game.render(screen);
+        write_png(std::filesystem::path(shots) / "no-limit-seed.png", screen, game.palette());
+    }
+    const SeedScreen::Rect start = seed_screen->button(true);
+    game.mouse_button(true, start.x0 + 10, start.y0 + 5);
+    game.mouse_button(false, start.x0 + 10, start.y0 + 5);
     CHECK(!game.menu());
     game.update(kFrameUs);  // the level generated, then the new game's first slice: the arrival egg
     const auto mod = dir / "mission-42";
     CHECK(game.no_limit() && game.no_limit_seed() == 42 && game.mod() == mod);
     CHECK(std::filesystem::exists(mod / "STATIC/FIXED.DAT") && std::filesystem::exists(mod / "NOLIMIT.JSON"));
     const auto manifest = editor::gen::Manifest::read(mod);
+    // (The source map drawn from the seed: 13 for 42.)
     CHECK(manifest && manifest->levels.size() == 1 && manifest->levels[0].seed == 42 &&
-          manifest->levels[0].source_map == 1);
+          manifest->levels[0].source_map == editor::gen::no_limit_source(42));
     const int map = manifest ? manifest->levels[0].map : -1;
     World& w = game.world();
     CHECK(w.current_map() == map && w.state.difficulty == 2);
@@ -1768,18 +1858,38 @@ void test_no_limit_menu(const std::filesystem::path& data) {
     CHECK(arrival && w.get(1)->x == w.get(arrival)->x && w.get(1)->y == w.get(arrival)->y);
     for (int i = 0; i < 120; ++i) game.update(kFrameUs);
     CHECK(game.machine().faults().empty() && w.current_map() == map);
+    // The first mission's kit (issue #52: no weapon): the BA-40, its clips,
+    // a blast pack, an energy cube carried; the battery and the ionic shield
+    // taken in; energy 2400. The same as the first mission gives.
+    for (const std::uint16_t shape : std::initializer_list<std::uint16_t>{0x32E, 0x33D, 0x39B, 0x582}) {
+        if (!carried(w, shape)) std::fprintf(stderr, "No Limit: shape 0x%03X not carried\n", shape);
+        CHECK(carried(w, shape) != 0);
+    }
+    CHECK(w.state.battery == 1 && w.npc_word(1, kNpcShieldLevel) == 1 && w.npc_mana(1) == 0x960);
+    const Kit kit = kit_of(w), first = first_mission_kit(data, 2);
+    if (!(kit == first)) {
+        std::fprintf(stderr, "No Limit kit:");
+        for (const auto& [s, q] : kit.items) std::fprintf(stderr, " %03X:%u", s, q);
+        std::fprintf(stderr, " battery %d shield %d\nfirst mission:", kit.battery, kit.shield);
+        for (const auto& [s, q] : first.items) std::fprintf(stderr, " %03X:%u", s, q);
+        std::fprintf(stderr, " battery %d shield %d\n", first.battery, first.shield);
+    }
+    CHECK(kit == first);
     // Saved in the level's own folder.
     game.set_save_name(1, "NO LIMIT");
     game.save_game(1);
     CHECK(std::filesystem::exists(mod / "SAVEGAME" / "SAVEGAME.1"));
-    // The same seed again (Enter: "no limit" stays selected): the folder
-    // already made is played, not made again, its save kept.
+    // The same seed again (Enter: "no limit" stays selected; the seed given
+    // by the program, none typed): the folder already made is played, not
+    // made again, its save kept.
     const auto written = std::filesystem::last_write_time(mod / "STATIC/FIXED.DAT");
     game.set_no_limit_seed(42);
     press(game, 0x01, false, 0x1B);
     CHECK(game.menu() && game.menu()->selected() == MainMenu::kNoLimit);
     press(game, 0x1C, false, 0x0D);
     press(game, 0x1C, false, 0x0D);  // the difficulty screen
+    CHECK(game.menu() && game.menu()->seed_screen());
+    press(game, 0x1C, false, 0x0D);  // the seed screen: START, nothing typed
     CHECK(!game.menu());
     game.update(kFrameUs);
     CHECK(game.no_limit_seed() == 42 && game.world().current_map() == map);
@@ -2165,6 +2275,7 @@ void test_floor_pad(const std::filesystem::path& data) {
     };
     {
         Game game(data, test_saves(data));
+        game.config().analogue_movement = false;  // the original moves, whatever CRUSADER.CFG says
         game.load_save(13);
         World& w = game.world();
         CHECK(w.get(kPad) && w.get(kLift) && w.get(kLift)->z == 1);
@@ -2384,6 +2495,7 @@ void test_run_after_last_weapon_dropped(const std::filesystem::path& data) {
 void test_run_turn_to_keypad_diagonal(const std::filesystem::path& data) {
     for (const bool directional : {false, true}) {
         Game game(data, test_saves(data));
+        game.config().analogue_movement = false;  // the original moves, whatever CRUSADER.CFG says
         game.load_save(13);
         game.config().toggle_run = false;
         game.config().directional_move = directional;
@@ -2796,6 +2908,7 @@ void test_function_keys(const std::filesystem::path& data) {
 // Milestone 6.2: the mouse in play (world_mouse.hpp).
 void test_mouse_in_play(const std::filesystem::path& data) {
     Game game(data, test_saves(data));
+    game.config().analogue_movement = false;  // the original moves, whatever CRUSADER.CFG says
     game.load_save(1);
     World& w = game.world();
     settle(game);
@@ -5173,6 +5286,7 @@ void test_mission5_contact_comes_out(const std::filesystem::path& data) {
 void test_run_stop_stays_armed(const std::filesystem::path& data) {
     for (const bool drawn : {false, true}) {
         Game game(data, test_saves(data));
+        game.config().analogue_movement = false;  // the original moves, whatever CRUSADER.CFG says
         game.load_save(3);
         game.config().toggle_run = false;
         World& w = game.world();
@@ -9284,10 +9398,11 @@ void test_scenery_debris(const std::filesystem::path& data) {
     CHECK(cans == 8 && glass == 3 && machine_bits >= 3);
     CHECK(debris.moving() == 0 && machine_far > 20);
 
-    // How many pieces a blast at `at` threw, and how many of them lie further
-    // from it after: nearly all.
+    // How many pieces a blast at `at` threw (`blown`, its own pieces
+    // included; `moved`, those that lay there before it), and how many of
+    // the latter lie further from it after: nearly all.
     const auto blown_away = [&](const World::Point& at, const std::function<void()>& blast, const char* picture,
-                                std::size_t& blown) {
+                                std::size_t& blown, std::size_t& moved) {
         std::vector<double> before;
         for (const Piece& p : debris.pieces()) before.push_back(std::hypot(p.x - at.x, p.y - at.y));
         blast();
@@ -9298,28 +9413,36 @@ void test_scenery_debris(const std::filesystem::path& data) {
         shot(picture);
         run(400);
         std::size_t away = 0, k = 0;
+        moved = 0;
         for (const Piece& p : debris.pieces()) {
-            if (k < thrown.size() && thrown[k]) away += std::hypot(p.x - at.x, p.y - at.y) > before[k] + 4;
+            // Pieces the blast made itself (past `before`) have no former place.
+            if (k < before.size() && k < thrown.size() && thrown[k]) {
+                ++moved;
+                away += std::hypot(p.x - at.x, p.y - at.y) > before[k] + 4;
+            }
             ++k;
         }
         return away;
     };
     // A blast (fire type 4) between the machine and the wall.
     const World::Point blast{static_cast<std::int32_t>(cx), static_cast<std::int32_t>(cy) - 16, machine->z & 0xFF};
-    std::size_t blown = 0;
+    std::size_t blown = 0, moved = 0;
     const std::size_t away = blown_away(
         blast, [&] { splash_damage(game.kernel(), w, game.animations(), blast, 10, 40, 4, 0, 0); },
-        "scenery-5-blast.png", blown);
-    std::printf("scenery debris: blast: %zu pieces blown, %zu of them further from it\n", blown, away);
-    CHECK(blown >= 20 && away * 10 >= blown * 6 && debris.moving() == 0);
+        "scenery-5-blast.png", blown, moved);
+    std::printf("scenery debris: blast: %zu pieces blown, %zu lying there before, %zu of them further from it\n",
+                blown, moved, away);
+    CHECK(blown >= 20 && moved >= 10 && away * 10 >= moved * 6 && debris.moving() == 0);
     // An explosion without splash damage, by the wall.
     const World::Point quiet{static_cast<std::int32_t>(cx) - 30, static_cast<std::int32_t>(cy) - 8, machine->z & 0xFF};
-    std::size_t blown2 = 0;
-    const std::size_t away2 = blown_away(
-        quiet, [&] { w.hooks().quiet_explosion(quiet.x, quiet.y, quiet.z, 1); }, "scenery-6-quiet-blast.png", blown2);
-    std::printf("scenery debris: explosion without splash: %zu pieces blown, %zu of them further from it\n", blown2,
-                away2);
-    CHECK(blown2 >= 3 && away2 * 10 >= blown2 * 6 && debris.moving() == 0);
+    std::size_t blown2 = 0, moved2 = 0;
+    const std::size_t away2 =
+        blown_away(quiet, [&] { w.hooks().quiet_explosion(quiet.x, quiet.y, quiet.z, 1); }, "scenery-6-quiet-blast.png",
+                   blown2, moved2);
+    std::printf("scenery debris: explosion without splash: %zu pieces blown, %zu lying there before, %zu of them "
+                "further from it\n",
+                blown2, moved2, away2);
+    CHECK(blown2 >= 3 && moved2 >= 3 && away2 * 10 >= moved2 * 6 && debris.moving() == 0);
     // A bullet that lands by a piece kicks it.
     const Piece* can = nullptr;
     for (const Piece& p : debris.pieces())
@@ -9592,6 +9715,11 @@ int run_tests(int argc, char** argv) {
     }
     if (argc > 2 && std::string(argv[2]) == "--editor-mod") {
         test_editor_mod(data);
+        std::printf(failures ? "%d failure(s)\n" : "all checks passed\n", failures);
+        return failures ? 1 : 0;
+    }
+    if (argc > 2 && std::string(argv[2]) == "--no-limit-menu") {
+        test_no_limit_menu(data);
         std::printf(failures ? "%d failure(s)\n" : "all checks passed\n", failures);
         return failures ? 1 : 0;
     }
