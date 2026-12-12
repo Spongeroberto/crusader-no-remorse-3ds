@@ -81,6 +81,11 @@ constexpr Entry kMainEntries[] = {Entry::Controls, Entry::Display, Entry::Effect
 constexpr Entry kControlsEntries[] = {Entry::Keyboard,   Entry::Pad,         Entry::Directional, Entry::Aim,
                                       Entry::Draw,       Entry::PreciseAim,  Entry::Run,
                                       Entry::Vibration,  Entry::VibrationIntensity, Entry::AnalogueMovement, Entry::Back};
+// Port addition (3DS): without the voxel and analogue options
+// (EnhancementsScreen::set_voxel_options).
+constexpr Entry kControlsEntriesNoVoxel[] = {Entry::Keyboard,  Entry::Pad,        Entry::Directional, Entry::Aim,
+                                             Entry::Draw,      Entry::PreciseAim, Entry::Run,
+                                             Entry::Vibration, Entry::VibrationIntensity, Entry::Back};
 constexpr Entry kDisplayEntries[] = {Entry::Native,     Entry::Zoom,          Entry::Smooth,  Entry::Follow,
                                      Entry::Lighting,   Entry::LightingQuality, Entry::Smoke, Entry::Flashlight,
                                      Entry::CeilingLights, Entry::Ambient,    Entry::Back};
@@ -98,6 +103,10 @@ constexpr Entry kGameEntries[] = {Entry::Autosave, Entry::FixBugs, Entry::Langua
 // From 24 to 31 December (EnhancementsScreen::set_christmas_option).
 constexpr Entry kGameEntriesChristmas[] = {Entry::Autosave, Entry::FixBugs, Entry::Language, Entry::Online,
                                            Entry::VoxelSilencer, Entry::Christmas, Entry::Back};
+constexpr Entry kGameEntriesNoVoxel[] = {Entry::Autosave, Entry::FixBugs, Entry::Language, Entry::Online,
+                                         Entry::Back};
+constexpr Entry kGameEntriesChristmasNoVoxel[] = {Entry::Autosave, Entry::FixBugs, Entry::Language, Entry::Online,
+                                                  Entry::Christmas, Entry::Back};
 constexpr Entry kCheatsEntries[] = {Entry::RemainsLoot, Entry::Back};
 constexpr Entry kNoRegretEntries[] = {Entry::FrontRoll, Entry::CrouchedSteps, Entry::Back};
 
@@ -147,6 +156,12 @@ void EnhancementsScreen::set_christmas_option(bool on) { christmas_option_ = on;
 
 bool EnhancementsScreen::christmas_option() { return christmas_option_; }
 
+bool EnhancementsScreen::voxel_options_ = true;
+
+void EnhancementsScreen::set_voxel_options(bool on) { voxel_options_ = on; }
+
+bool EnhancementsScreen::voxel_options() { return voxel_options_; }
+
 EnhancementsScreen::EnhancementsScreen(const FontSet& fonts, GameConfig& config, int& pad_focus,
                                        std::function<void()> vibration_preview)
     : fonts_(&fonts), config_(&config), pad_focus_(&pad_focus), vibration_preview_(std::move(vibration_preview)) {}
@@ -155,10 +170,16 @@ EnhancementsScreen::EnhancementsScreen(const FontSet& fonts, GameConfig& config,
 std::span<const EnhancementsScreen::Entry> EnhancementsScreen::entries() const {
     switch (page_) {
     case Page::NoRegret: return kNoRegretEntries;
-    case Page::Controls: return kControlsEntries;
+    case Page::Controls:
+        return voxel_options_ ? std::span<const Entry>(kControlsEntries) : std::span<const Entry>(kControlsEntriesNoVoxel);
     case Page::Display: return kDisplayEntries;
     case Page::Effects: return kEffectsEntries;
-    case Page::Game: return christmas_option_ ? std::span<const Entry>(kGameEntriesChristmas) : std::span<const Entry>(kGameEntries);
+    case Page::Game:
+        if (!voxel_options_) {
+            return christmas_option_ ? std::span<const Entry>(kGameEntriesChristmasNoVoxel)
+                                     : std::span<const Entry>(kGameEntriesNoVoxel);
+        }
+        return christmas_option_ ? std::span<const Entry>(kGameEntriesChristmas) : std::span<const Entry>(kGameEntries);
     case Page::Cheats: return kCheatsEntries;
     default:
         return no_regret_available() ? std::span<const Entry>(kMainEntriesNoRegret) : std::span<const Entry>(kMainEntries);
