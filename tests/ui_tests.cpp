@@ -310,6 +310,24 @@ void test_enhancements_pages() {
     CHECK(config.christmas);
     EnhancementsScreen::set_christmas_option(false);
     CHECK(screen.row_of(Entry::Christmas) < 0);
+    // Without the voxel options (the 3DS): no VOXEL SILENCER here, with the
+    // Christmas mode or not, nor ANALOGUE MOVEMENT on the controls page.
+    CHECK(screen.row_of(Entry::VoxelSilencer) >= 0);
+    EnhancementsScreen::set_voxel_options(false);
+    for (const bool christmas : {false, true}) {
+        EnhancementsScreen::set_christmas_option(christmas);
+        CHECK(screen.row_of(Entry::VoxelSilencer) < 0 && screen.row_of(Entry::Online) >= 0 &&
+              screen.entries().back() == Entry::Back && (screen.row_of(Entry::Christmas) >= 0) == christmas);
+    }
+    EnhancementsScreen::set_christmas_option(false);
+    {
+        EnhancementsScreen controls(fonts, config, pad_focus);
+        choose(controls, Entry::Controls);
+        CHECK(controls.row_of(Entry::AnalogueMovement) < 0 && controls.row_of(Entry::VibrationIntensity) >= 0 &&
+              controls.entries().back() == Entry::Back);
+    }
+    EnhancementsScreen::set_voxel_options(true);
+    CHECK(screen.row_of(Entry::VoxelSilencer) >= 0);
     CHECK(std::string(tr("BACK")) == "RETOUR");
     choose(screen, Entry::Language);
     CHECK(config.language == "de" && selected_language().name == "DEUTSCH" && std::string(tr("BACK")) == "ZURUECK");

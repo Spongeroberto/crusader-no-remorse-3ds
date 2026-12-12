@@ -153,6 +153,11 @@ public:
     // (is_christmas) or with --christmas, when it changes something.
     static void set_christmas_option(bool on);
     static bool christmas_option();
+    // Port addition (3DS): offers VOXEL SILENCER and ANALOGUE MOVEMENT (on by
+    // default). The 3DS turns them off: it does not make the voxel model, and
+    // the circle pad has its own movement (GameConfig::directional_move).
+    static void set_voxel_options(bool on);
+    static bool voxel_options();
 
 private:
     void activate(int row);
@@ -171,6 +176,7 @@ private:
     std::unique_ptr<KeyboardScreen> keys_;
     static bool widescreen_option_;
     static bool christmas_option_;
+    static bool voxel_options_;
 };
 
 }  // namespace crusader

@@ -12,6 +12,7 @@
 #include "core/flex_file.hpp"
 #include "core/language.hpp"
 #include "engine/input/keyboard.hpp"
+#include "engine/ui/enhancements_screen.hpp"
 #include "engine/ui/inventory_panel.hpp"
 #include "ctr_audio.hpp"
 #include "game/game.hpp"
@@ -748,6 +749,12 @@ int main() {
         // pad holds Shift exactly while pushed far out (Controls::run), and a
         // toggle would flip running at each push instead.
         game.config().toggle_run = false;
+        // No voxel Silencer (the 3DS does not make its model) nor analogue
+        // movement (the circle pad moves in screen directions, above): both
+        // off whatever the config says, and not offered in the enhancements.
+        game.config().voxel_silencer = false;
+        game.config().analogue_movement = false;
+        EnhancementsScreen::set_voxel_options(false);
         game.set_hold_to_aim(true);        // only R aims: a stopped run does not
         game.set_menu_quit_shown(false);   // HOME closes the game; before the start-up menu
         // A game stopped by the lid, the HOME Menu or the end of the program
